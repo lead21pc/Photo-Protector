@@ -10,5 +10,7 @@ data class PhotoEntity(
     val backupUri: String,
     val displayName: String,
     val sha256: String,
-    val createdTimestamp: Long
+    val createdTimestamp: Long,
+    val status: String = "HEALTHY",
+    val restoredTimestamp: Long = 0L
 )

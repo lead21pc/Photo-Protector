@@ -11,6 +11,9 @@ interface PhotoDao {
     @Query("SELECT * FROM protected_photos ORDER BY createdTimestamp DESC")
     fun getAllPhotos(): Flow<List<PhotoEntity>>
 
+    @Query("SELECT * FROM protected_photos")
+    suspend fun getPhotosList(): List<PhotoEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPhoto(photo: PhotoEntity): Long
 

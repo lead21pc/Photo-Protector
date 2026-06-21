@@ -14,6 +14,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import com.example.data.PhotoVerificationWorker
+import java.util.concurrent.TimeUnit
 
 data class PendingPhoto(
     val uriString: String,
@@ -23,6 +28,41 @@ data class PendingPhoto(
 class PhotoViewModel(application: Application) : AndroidViewModel(application) {
     
     private val repository = PhotoRepository(application)
+
+    init {
+        scheduleVerificationTask()
+    }
+
+    private fun scheduleVerificationTask() {
+        try {
+            val workRequest = PeriodicWorkRequestBuilder<PhotoVerificationWorker>(
+                15, TimeUnit.MINUTES
+            ).build()
+            
+            WorkManager.getInstance(getApplication()).enqueueUniquePeriodicWork(
+                "PhotoVerificationWork",
+                ExistingPeriodicWorkPolicy.KEEP,
+                workRequest
+            )
+        } catch (e: Exception) {
+            Log.e("PhotoViewModel", "Failed to schedule WorkManager background task", e)
+        }
+    }
+
+    fun runManualVerification() {
+        viewModelScope.launch {
+            _isProcessing.value = true
+            _statusMessage.value = "Running background verification check on all photos..."
+            try {
+                repository.verifyAllPhotos()
+                _statusMessage.value = "Photo integrity periodic verification complete!"
+            } catch (e: Exception) {
+                _statusMessage.value = "Verification failed: ${e.message}"
+            } finally {
+                _isProcessing.value = false
+            }
+        }
+    }
 
     // Room database flows
     val protectedPhotos: StateFlow<List<PhotoEntity>> = repository.allPhotos
@@ -115,6 +155,25 @@ class PhotoViewModel(application: Application) : AndroidViewModel(application) {
             repository.deletePhoto(photo)
             _selectedPhotoDetail.value = null
             _statusMessage.value = "Removed \"${photo.displayName}\" from secure backup"
+        }
+    }
+
+    fun restoreProtectedPhoto(photo: PhotoEntity) {
+        viewModelScope.launch {
+            _isProcessing.value = true
+            _statusMessage.value = "Restoring photo \"${photo.displayName}\" to MediaStore..."
+            try {
+                val restoredPhoto = repository.restorePhoto(photo)
+                if (_selectedPhotoDetail.value?.id == photo.id) {
+                    _selectedPhotoDetail.value = restoredPhoto
+                }
+                _statusMessage.value = "Successfully restored and verified \"${photo.displayName}\"!"
+            } catch (e: Exception) {
+                Log.e("PhotoViewModel", "Restore failed", e)
+                _statusMessage.value = "Restore failed: ${e.message}"
+            } finally {
+                _isProcessing.value = false
+            }
         }
     }
 

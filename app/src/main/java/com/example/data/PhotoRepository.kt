@@ -1,7 +1,9 @@
 package com.example.data
 
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +46,16 @@ class PhotoRepository(private val context: Context) {
     suspend fun protectPhoto(uri: Uri): PhotoEntity? = withContext(Dispatchers.IO) {
         try {
             val contentResolver = context.contentResolver
+
+            // Try to take persistable URI permission so we can read it in the background
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (e: Exception) {
+                Log.w("PhotoRepository", "Could not take persistable permission: ${e.message}")
+            }
 
             // 1. Get Display Name
             val displayName = queryDisplayName(context, uri)
@@ -146,5 +158,120 @@ class PhotoRepository(private val context: Context) {
             hexChars[i * 2 + 1] = hexArray[v and 0x0F]
         }
         return String(hexChars)
+    }
+
+    suspend fun verifyPhoto(photo: PhotoEntity): PhotoEntity = withContext(Dispatchers.IO) {
+        val originalUri = Uri.parse(photo.originalUri)
+        var status = "HEALTHY"
+        try {
+            val contentResolver = context.contentResolver
+            val inputStream = contentResolver.openInputStream(originalUri)
+            if (inputStream == null) {
+                status = "MISSING"
+            } else {
+                val digest = MessageDigest.getInstance("SHA-256")
+                val buffer = ByteArray(8192)
+                var bytesRead: Int
+                inputStream.use { input ->
+                    while (input.read(buffer).also { bytesRead = it } != -1) {
+                        digest.update(buffer, 0, bytesRead)
+                    }
+                }
+                val computedHash = bytesToHex(digest.digest())
+                status = if (computedHash == photo.sha256) {
+                    "HEALTHY"
+                } else {
+                    "MODIFIED"
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("PhotoRepository", "Failed to verify original photo ${photo.displayName}: ${e.message}")
+            status = "MISSING"
+        }
+
+        val updatedPhoto = photo.copy(status = status)
+        photoDao.insertPhoto(updatedPhoto)
+        updatedPhoto
+    }
+
+    suspend fun verifyAllPhotos(): List<PhotoEntity> = withContext(Dispatchers.IO) {
+        val photos = photoDao.getPhotosList()
+        val verifiedList = mutableListOf<PhotoEntity>()
+        for (photo in photos) {
+            val verified = verifyPhoto(photo)
+            verifiedList.add(verified)
+        }
+        verifiedList
+    }
+
+    suspend fun restorePhoto(photo: PhotoEntity): PhotoEntity = withContext(Dispatchers.IO) {
+        val backupFile = File(photo.backupUri)
+        if (!backupFile.exists()) {
+            throw Exception("Local backup copy is missing! Cannot restore.")
+        }
+
+        val contentResolver = context.contentResolver
+        val contentValues = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, photo.displayName)
+            val mimeType = when {
+                photo.displayName.endsWith(".png", true) -> "image/png"
+                photo.displayName.endsWith(".webp", true) -> "image/webp"
+                photo.displayName.endsWith(".gif", true) -> "image/gif"
+                else -> "image/jpeg"
+            }
+            put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/ProtectedPhotos")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+
+        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val insertedUri = contentResolver.insert(collection, contentValues)
+            ?: throw Exception("Failed to create new MediaStore entry.")
+
+        try {
+            contentResolver.openOutputStream(insertedUri)?.use { outputStream ->
+                backupFile.inputStream().use { inputStream ->
+                    inputStream.copyTo(outputStream)
+                }
+            } ?: throw Exception("Failed to open output stream for MediaStore entry.")
+
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                contentValues.clear()
+                contentValues.put(MediaStore.Images.Media.IS_PENDING, 0)
+                contentResolver.update(insertedUri, contentValues, null, null)
+            }
+
+            // Verify hash of restored file
+            val digest = MessageDigest.getInstance("SHA-256")
+            contentResolver.openInputStream(insertedUri)?.use { inputStream ->
+                val buffer = ByteArray(8192)
+                var bytesRead: Int
+                while (inputStream.read(buffer).also { bytesRead = it } != -1) {
+                    digest.update(buffer, 0, bytesRead)
+                }
+            } ?: throw Exception("Failed to read back restored file to verify hash.")
+
+            val restoredHash = bytesToHex(digest.digest())
+            if (restoredHash != photo.sha256) {
+                throw Exception("Restored file hash calculation mismatch.")
+            }
+
+            val restoredPhoto = photo.copy(
+                originalUri = insertedUri.toString(),
+                status = "HEALTHY",
+                restoredTimestamp = System.currentTimeMillis()
+            )
+            photoDao.insertPhoto(restoredPhoto)
+            restoredPhoto
+        } catch (e: Exception) {
+            try {
+                contentResolver.delete(insertedUri, null, null)
+            } catch (delEx: Exception) {
+                Log.e("PhotoRepository", "Failed to clean up failed MediaStore insert: ${delEx.message}")
+            }
+            throw e
+        }
     }
 }

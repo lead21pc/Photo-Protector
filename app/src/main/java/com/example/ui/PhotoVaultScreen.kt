@@ -125,6 +125,20 @@ fun PhotoVaultScreen(
                         )
                     }
 
+                    // Verification Integrity Button
+                    IconButton(
+                        onClick = { viewModel.runManualVerification() },
+                        colors = IconButtonDefaults.iconButtonColors(
+                            contentColor = MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier.testTag("action_verify_button_top")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FactCheck,
+                            contentDescription = "Verify All Integrity"
+                        )
+                    }
+
                     IconButton(
                         onClick = { pickerLauncher.launch(arrayOf("image/*")) },
                         colors = IconButtonDefaults.iconButtonColors(
@@ -495,7 +509,8 @@ fun PhotoVaultScreen(
         PhotoDetailDialog(
             photo = photo,
             onClose = { viewModel.closePhotoDetail() },
-            onUnprotect = { viewModel.deleteProtectedPhoto(photo) }
+            onUnprotect = { viewModel.deleteProtectedPhoto(photo) },
+            onRestore = { viewModel.restoreProtectedPhoto(photo) }
         )
     }
 }
@@ -558,12 +573,19 @@ fun ProtectedHighDensityListItem(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = "SECURED: $formattedDate",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.primary,
-                        fontSize = 10.sp
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(top = 2.dp)
+                    ) {
+                        Text(
+                            text = "SECURED: $formattedDate",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary,
+                            fontSize = 10.sp
+                        )
+                        StatusBadge(status = photo.status)
+                    }
                 }
 
                 // Lock indicator icon
@@ -682,20 +704,33 @@ fun ProtectedGridItem(
             )
 
             // Protected shield status overlay
+            val statusColor = when (photo.status) {
+                "HEALTHY" -> androidx.compose.ui.graphics.Color(0xFF2E7D32)
+                "MODIFIED" -> androidx.compose.ui.graphics.Color(0xFFE65100)
+                "MISSING" -> androidx.compose.ui.graphics.Color(0xFFC62828)
+                else -> androidx.compose.ui.graphics.Color(0xFF616161)
+            }
+            val statusIcon = when (photo.status) {
+                "HEALTHY" -> Icons.Default.Lock
+                "MODIFIED" -> Icons.Default.Warning
+                "MISSING" -> Icons.Default.Error
+                else -> Icons.Default.Help
+            }
+
             Box(
                 modifier = Modifier
                     .padding(6.dp)
                     .align(Alignment.TopStart)
                     .background(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f),
+                        color = statusColor.copy(alpha = 0.9f),
                         shape = RoundedCornerShape(6.dp)
                     )
                     .padding(horizontal = 4.dp, vertical = 2.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.Lock,
-                    contentDescription = "Secured icon",
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    imageVector = statusIcon,
+                    contentDescription = "Secured status icon",
+                    tint = androidx.compose.ui.graphics.Color.White,
                     modifier = Modifier.size(12.dp)
                 )
             }
@@ -779,12 +814,22 @@ fun AsyncPhotoThumbnail(
 fun PhotoDetailDialog(
     photo: PhotoEntity,
     onClose: () -> Unit,
-    onUnprotect: () -> Unit
+    onUnprotect: () -> Unit,
+    onRestore: () -> Unit
 ) {
     val context = LocalContext.current
     val formattedDate = remember(photo.createdTimestamp) {
         val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
         sdf.format(Date(photo.createdTimestamp))
+    }
+
+    val formattedRestoreDate = remember(photo.restoredTimestamp) {
+        if (photo.restoredTimestamp > 0L) {
+            val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+            sdf.format(Date(photo.restoredTimestamp))
+        } else {
+            null
+        }
     }
 
     Dialog(onDismissRequest = onClose) {
@@ -858,6 +903,17 @@ fun PhotoDetailDialog(
                         .padding(12.dp)
                 ) {
                     TextDetailItem(
+                        label = "Integrity Status",
+                        value = photo.status,
+                        color = when (photo.status) {
+                            "HEALTHY" -> androidx.compose.ui.graphics.Color(0xFF2E7D32)
+                            "MODIFIED" -> androidx.compose.ui.graphics.Color(0xFFE65100)
+                            "MISSING" -> androidx.compose.ui.graphics.Color(0xFFC62828)
+                            else -> MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                    DividerValue()
+                    TextDetailItem(
                         label = "Display Name",
                         value = photo.displayName
                     )
@@ -888,42 +944,102 @@ fun PhotoDetailDialog(
                         fontFamily = FontFamily.Monospace,
                         maxLines = 2
                     )
+                    if (formattedRestoreDate != null) {
+                        DividerValue()
+                        TextDetailItem(
+                            label = "Last Restored On",
+                            value = formattedRestoreDate,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(20.dp))
 
-                // Action Buttons Row
-                Row(
+                // Action Buttons Column with Restore option
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedButton(
-                        onClick = onClose,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Done")
+                    if (photo.status != "HEALTHY") {
+                        Button(
+                            onClick = onRestore,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp)
+                                .testTag("btn_restore_photo_prominent"),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary
+                            ),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Restore,
+                                    contentDescription = "Restore photo icon",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text("Restore Missing Photo to Gallery", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onRestore,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp)
+                                .testTag("btn_restore_photo_backup"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Restore,
+                                    contentDescription = "Restore extra copy icon",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text("Restore Extra Copy to Gallery", fontSize = 13.sp)
+                            }
+                        }
                     }
 
-                    Button(
-                        onClick = onUnprotect,
-                        modifier = Modifier
-                            .weight(1.3f)
-                            .testTag("delete_protection_button"),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        OutlinedButton(
+                            onClick = onClose,
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Delete,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
+                            Text("Done")
+                        }
+
+                        Button(
+                            onClick = onUnprotect,
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .testTag("delete_protection_button"),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
                             )
-                            Text("Remove Protection", maxLines = 1)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text("Remove Protection", maxLines = 1)
+                            }
                         }
                     }
                 }
@@ -991,4 +1107,39 @@ fun DividerValue() {
         thickness = 0.5.dp,
         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
     )
+}
+
+@Composable
+fun StatusBadge(status: String) {
+    val (backgroundColor, textColor, icon) = when (status) {
+        "HEALTHY" -> Triple(androidx.compose.ui.graphics.Color(0xFFE8F5E9), androidx.compose.ui.graphics.Color(0xFF2E7D32), Icons.Default.CheckCircle)
+        "MODIFIED" -> Triple(androidx.compose.ui.graphics.Color(0xFFFFF3E0), androidx.compose.ui.graphics.Color(0xFFE65100), Icons.Default.Warning)
+        "MISSING" -> Triple(androidx.compose.ui.graphics.Color(0xFFFFEBEE), androidx.compose.ui.graphics.Color(0xFFC62828), Icons.Default.Error)
+        else -> Triple(androidx.compose.ui.graphics.Color(0xFFF5F5F5), androidx.compose.ui.graphics.Color(0xFF616161), Icons.Default.Help)
+    }
+
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(backgroundColor)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = textColor,
+                modifier = Modifier.size(12.dp)
+            )
+            Text(
+                text = status,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = textColor,
+                fontSize = 9.sp
+            )
+        }
+    }
 }
