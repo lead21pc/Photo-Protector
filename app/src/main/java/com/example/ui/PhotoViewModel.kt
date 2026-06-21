@@ -1,0 +1,140 @@
+package com.example.ui
+
+import android.app.Application
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.PhotoEntity
+import com.example.data.PhotoRepository
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class PendingPhoto(
+    val uriString: String,
+    val displayName: String
+)
+
+class PhotoViewModel(application: Application) : AndroidViewModel(application) {
+    
+    private val repository = PhotoRepository(application)
+
+    // Room database flows
+    val protectedPhotos: StateFlow<List<PhotoEntity>> = repository.allPhotos
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    // SAF Pending Photos
+    private val _pendingPhotos = MutableStateFlow<List<PendingPhoto>>(emptyList())
+    val pendingPhotos: StateFlow<List<PendingPhoto>> = _pendingPhotos.asStateFlow()
+
+    // Processing state
+    private val _isProcessing = MutableStateFlow(false)
+    val isProcessing: StateFlow<Boolean> = _isProcessing.asStateFlow()
+
+    // Selected photo for detail dialog
+    private val _selectedPhotoDetail = MutableStateFlow<PhotoEntity?>(null)
+    val selectedPhotoDetail: StateFlow<PhotoEntity?> = _selectedPhotoDetail.asStateFlow()
+
+    // Toast/Status messages
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    fun showPhotoDetail(photo: PhotoEntity) {
+        _selectedPhotoDetail.value = photo
+    }
+
+    fun closePhotoDetail() {
+        _selectedPhotoDetail.value = null
+    }
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
+    }
+
+    /**
+     * Add multiple Uris from SAF document picker and resolve their display names
+     */
+    fun addPendingPhotos(uris: List<Uri>) {
+        val currentPending = _pendingPhotos.value.toMutableList()
+        
+        for (uri in uris) {
+            val uriStr = uri.toString()
+            // Avoid duplicate additions in pending list
+            if (currentPending.none { it.uriString == uriStr }) {
+                val displayName = queryDisplayName(uri)
+                currentPending.add(PendingPhoto(uriStr, displayName))
+            }
+        }
+        _pendingPhotos.value = currentPending
+    }
+
+    fun removePendingPhoto(pendingPhoto: PendingPhoto) {
+        _pendingPhotos.value = _pendingPhotos.value.filter { it.uriString != pendingPhoto.uriString }
+    }
+
+    fun clearPendingPhotos() {
+        _pendingPhotos.value = emptyList()
+    }
+
+    /**
+     * Process pending photos: copy to app folders, hash SHA-256, save in Room DB.
+     */
+    fun protectAllPending() {
+        if (_pendingPhotos.value.isEmpty()) return
+
+        viewModelScope.launch {
+            _isProcessing.value = true
+            val pendingList = _pendingPhotos.value
+            var successCount = 0
+
+            for (pending in pendingList) {
+                val uri = Uri.parse(pending.uriString)
+                val result = repository.protectPhoto(uri)
+                if (result != null) {
+                    successCount++
+                }
+            }
+
+            _pendingPhotos.value = emptyList()
+            _isProcessing.value = false
+            _statusMessage.value = "Successfully protected $successCount photos!"
+        }
+    }
+
+    fun deleteProtectedPhoto(photo: PhotoEntity) {
+        viewModelScope.launch {
+            repository.deletePhoto(photo)
+            _selectedPhotoDetail.value = null
+            _statusMessage.value = "Removed \"${photo.displayName}\" from secure backup"
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String {
+        var name = ""
+        val context = getApplication<Application>()
+        try {
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex != -1 && cursor.moveToFirst()) {
+                    name = cursor.getString(nameIndex) ?: ""
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("PhotoViewModel", "Failed to query display name: ${e.message}")
+        }
+
+        if (name.isEmpty()) {
+            name = uri.lastPathSegment ?: "photo_${System.currentTimeMillis()}"
+        }
+        return name
+    }
+}
