@@ -17,5 +17,8 @@ data class PhotoEntity(
     val backup2Status: String = "HEALTHY",
     val restoredTimestamp: Long = 0L,
     val isDeleted: Boolean = false,
-    val deletedTimestamp: Long = 0L
+    val deletedTimestamp: Long = 0L,
+    val description: String = "",
+    val tags: String = "",
+    val category: String = "Personal"
 )

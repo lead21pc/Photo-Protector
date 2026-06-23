@@ -308,4 +308,138 @@ class PhotoViewModel(application: Application) : AndroidViewModel(application) {
         }
         return name
     }
+
+    private val sharedPrefs = getApplication<Application>().getSharedPreferences("photo_protector_prefs", android.content.Context.MODE_PRIVATE)
+
+    private val _securityPin = MutableStateFlow<String?>(sharedPrefs.getString("security_pin", null))
+    val securityPin: StateFlow<String?> = _securityPin.asStateFlow()
+
+    private val _isLocked = MutableStateFlow(!sharedPrefs.getString("security_pin", null).isNullOrEmpty())
+    val isLocked: StateFlow<Boolean> = _isLocked.asStateFlow()
+
+    fun setSecurityPin(pin: String?) {
+        sharedPrefs.edit().putString("security_pin", pin).apply()
+        _securityPin.value = pin
+        _isLocked.value = !pin.isNullOrEmpty()
+    }
+
+    fun unlockVault(pin: String): Boolean {
+        val saved = _securityPin.value
+        return if (saved == pin) {
+            _isLocked.value = false
+            true
+        } else {
+            false
+        }
+    }
+
+    fun lockVault() {
+        if (!_securityPin.value.isNullOrEmpty()) {
+            _isLocked.value = true
+        }
+    }
+
+    private val _selectedPhotoIds = MutableStateFlow<Set<Long>>(emptySet())
+    val selectedPhotoIds: StateFlow<Set<Long>> = _selectedPhotoIds.asStateFlow()
+
+    fun toggleSelectPhoto(photoId: Long) {
+        val current = _selectedPhotoIds.value
+        _selectedPhotoIds.value = if (current.contains(photoId)) {
+            current - photoId
+        } else {
+            current + photoId
+        }
+    }
+
+    fun clearSelection() {
+        _selectedPhotoIds.value = emptySet()
+    }
+
+    fun bulkRestoreSelected() {
+        val ids = _selectedPhotoIds.value
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            _isProcessing.value = true
+            _statusMessage.value = "Starting bulk restoration of ${ids.size} photos..."
+            var success = 0
+            for (id in ids) {
+                repository.getPhotoById(id)?.let { photo ->
+                    try {
+                        repository.restorePhoto(photo)
+                        success++
+                    } catch (e: Exception) {
+                        Log.e("PhotoViewModel", "Bulk restore failed for ${photo.displayName}", e)
+                    }
+                }
+            }
+            _selectedPhotoIds.value = emptySet()
+            _isProcessing.value = false
+            _statusMessage.value = "Successfully restored $success of ${ids.size} photos!"
+        }
+    }
+
+    fun bulkRecycleSelected() {
+        val ids = _selectedPhotoIds.value
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            _isProcessing.value = true
+            _statusMessage.value = "Moving ${ids.size} photos to Recycle Bin..."
+            var success = 0
+            for (id in ids) {
+                repository.getPhotoById(id)?.let { photo ->
+                    try {
+                        repository.recyclePhoto(photo)
+                        success++
+                    } catch (e: Exception) {
+                        Log.e("PhotoViewModel", "Bulk recycle failed for ${photo.displayName}", e)
+                    }
+                }
+            }
+            _selectedPhotoIds.value = emptySet()
+            _isProcessing.value = false
+            _statusMessage.value = "Moved $success of ${ids.size} photos to Recycle Bin."
+        }
+    }
+
+    fun bulkVerifySelected() {
+        val ids = _selectedPhotoIds.value
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            _isProcessing.value = true
+            _statusMessage.value = "Verifying integrity of ${ids.size} selected photos..."
+            var success = 0
+            for (id in ids) {
+                repository.getPhotoById(id)?.let { photo ->
+                    try {
+                        repository.verifyPhoto(photo)
+                        success++
+                    } catch (e: Exception) {
+                        Log.e("PhotoViewModel", "Bulk verify failed for ${photo.displayName}", e)
+                    }
+                }
+            }
+            _selectedPhotoIds.value = emptySet()
+            _isProcessing.value = false
+            _statusMessage.value = "Verified $success of ${ids.size} selected photos."
+        }
+    }
+
+    fun analyzeWithAI(photo: PhotoEntity) {
+        viewModelScope.launch {
+            _isProcessing.value = true
+            _statusMessage.value = "Running cryptographic AI content analysis..."
+            try {
+                val updated = repository.analyzePhotoWithGemini(photo)
+                if (_selectedPhotoDetail.value?.id == photo.id) {
+                    _selectedPhotoDetail.value = updated
+                }
+                _statusMessage.value = "Successfully generated AI tags and classification!"
+            } catch (e: Exception) {
+                Log.e("PhotoViewModel", "AI analysis failed", e)
+                _statusMessage.value = "AI analysis failed: ${e.message}"
+            } finally {
+                _isProcessing.value = false
+            }
+        }
+    }
 }

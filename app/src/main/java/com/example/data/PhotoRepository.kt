@@ -13,6 +13,7 @@ import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.UUID
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 
 class PhotoRepository(private val context: Context) {
     private val database = PhotoDatabase.getDatabase(context)
@@ -458,6 +459,9 @@ class PhotoRepository(private val context: Context) {
                 put("restoredTimestamp", p.restoredTimestamp)
                 put("isDeleted", p.isDeleted)
                 put("deletedTimestamp", p.deletedTimestamp)
+                put("description", p.description)
+                put("tags", p.tags)
+                put("category", p.category)
             }
             photosArray.put(po)
         }
@@ -516,7 +520,10 @@ class PhotoRepository(private val context: Context) {
                         backup2Status = po.optString("backup2Status", "HEALTHY"),
                         restoredTimestamp = po.optLong("restoredTimestamp", 0L),
                         isDeleted = po.optBoolean("isDeleted", false),
-                        deletedTimestamp = po.optLong("deletedTimestamp", 0L)
+                        deletedTimestamp = po.optLong("deletedTimestamp", 0L),
+                        description = po.optString("description", ""),
+                        tags = po.optString("tags", ""),
+                        category = po.optString("category", "Personal")
                     )
                     
                     val id = photoDao.insertPhoto(entity)
@@ -616,5 +623,128 @@ class PhotoRepository(private val context: Context) {
         }
 
         stats
+    }
+
+    suspend fun analyzePhotoWithGemini(photo: PhotoEntity): PhotoEntity = withContext(Dispatchers.IO) {
+        var finalDescription = ""
+        var finalTags = ""
+        var finalCategory = "Personal"
+        var isAiGenerated = false
+
+        val apiKey = try {
+            com.example.BuildConfig.GEMINI_API_KEY
+        } catch(e: Exception) {
+            ""
+        }
+
+        if (apiKey.isNotEmpty() && apiKey != "MY_GEMINI_API_KEY") {
+            try {
+                // 1. Load scaled bitmap to reduce token and memory consumption
+                val bitmap = com.example.ui.BitmapUtils.loadScaledBitmap(context, photo.backupUri, 512)
+                if (bitmap != null) {
+                    val outputStream = java.io.ByteArrayOutputStream()
+                    bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, outputStream)
+                    val base64Data = android.util.Base64.encodeToString(outputStream.toByteArray(), android.util.Base64.NO_WRAP)
+
+                    // 2. Build OkHttp call
+                    val client = okhttp3.OkHttpClient.Builder()
+                        .connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                        .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                        .build()
+
+                    val prompt = "Analyze this image which is protected in an offline vault. Provide a descriptive analysis. Return EXACTLY a JSON response containing 'description' (a clean, descriptive 1-sentence caption), 'tags' (a comma-separated list of 3 lowercase label tags), and 'category' (choose exactly one of: 'Personal', 'ID/Document', 'Memory', 'Receipt', 'Financial', 'Work'). No markdown, no preambles, just raw JSON."
+
+                    val requestJson = org.json.JSONObject().apply {
+                        put("contents", org.json.JSONArray().put(org.json.JSONObject().apply {
+                            put("parts", org.json.JSONArray()
+                                .put(org.json.JSONObject().apply { put("text", prompt) })
+                                .put(org.json.JSONObject().apply {
+                                    put("inlineData", org.json.JSONObject().apply {
+                                        put("mimeType", "image/jpeg")
+                                        put("data", base64Data)
+                                    })
+                                })
+                            )
+                        }))
+                        put("generationConfig", org.json.JSONObject().apply {
+                            put("responseMimeType", "application/json")
+                        })
+                    }
+
+                    val mediaType = "application/json; charset=utf-8".toMediaTypeOrNull()
+                    val requestBody = okhttp3.RequestBody.create(mediaType, requestJson.toString())
+                    
+                    val request = okhttp3.Request.Builder()
+                        .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey")
+                        .post(requestBody)
+                        .build()
+
+                    client.newCall(request).execute().use { response ->
+                        if (response.isSuccessful) {
+                            val responseBody = response.body?.string() ?: ""
+                            val responseObj = org.json.JSONObject(responseBody)
+                            val candidates = responseObj.optJSONArray("candidates")
+                            val text = candidates?.optJSONObject(0)
+                                ?.optJSONObject("content")
+                                ?.optJSONArray("parts")
+                                ?.optJSONObject(0)
+                                ?.optString("text")
+
+                            if (!text.isNullOrEmpty()) {
+                                val cleanText = text.trim()
+                                val parsedJson = org.json.JSONObject(cleanText)
+                                finalDescription = parsedJson.optString("description", "")
+                                finalTags = parsedJson.optString("tags", "")
+                                finalCategory = parsedJson.optString("category", "Personal")
+                                isAiGenerated = true
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e("PhotoRepository", "Gemini API request failed, using self-healing local fallback analyzer: ${e.message}")
+            }
+        }
+
+        // If Gemini is unavailable, empty, or fails, execute local self-healing fallback analyzer
+        if (!isAiGenerated) {
+            val nameLower = photo.displayName.lowercase()
+            finalTags = when {
+                nameLower.contains("screenshot") || nameLower.contains("sc_") -> "screenshot, system, local"
+                nameLower.contains("document") || nameLower.contains("pdf") || nameLower.contains("id") || nameLower.contains("receipt") -> "document, archival, utility"
+                nameLower.contains("receipt") || nameLower.contains("bill") || nameLower.contains("invoice") -> "receipt, billing, paper"
+                nameLower.contains("bank") || nameLower.contains("card") || nameLower.contains("financial") -> "financial, vital, asset"
+                nameLower.contains("vacation") || nameLower.contains("trip") || nameLower.contains("travel") -> "travel, vacation, album"
+                else -> "local, protected, media"
+            }
+
+            finalCategory = when {
+                nameLower.contains("screenshot") -> "ID/Document"
+                nameLower.contains("document") || nameLower.contains("id") || nameLower.contains("passport") || nameLower.contains("license") -> "ID/Document"
+                nameLower.contains("receipt") || nameLower.contains("bill") || nameLower.contains("invoice") -> "Receipt"
+                nameLower.contains("bank") || nameLower.contains("card") || nameLower.contains("financial") || nameLower.contains("statement") -> "Financial"
+                nameLower.contains("work") || nameLower.contains("office") || nameLower.contains("doc") -> "Work"
+                else -> "Memory"
+            }
+
+            finalDescription = "Local fallback parsed description for '${photo.displayName}'"
+        }
+
+        val updatedPhoto = photo.copy(
+            description = finalDescription,
+            tags = finalTags,
+            category = finalCategory
+        )
+
+        photoDao.insertPhoto(updatedPhoto)
+        
+        val auditMsg = if (isAiGenerated) {
+            "Generated cryptographic AI description, category '$finalCategory', and tags using Gemini 2.5 Flash."
+        } else {
+            "Offline local self-healing analyzer generated category '$finalCategory' for '${photo.displayName}' (Gemini API bypass)."
+        }
+        logEvent("AI_ANALYSIS", photo.id, auditMsg)
+
+        updatedPhoto
     }
 }

@@ -10,6 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -551,43 +552,197 @@ fun PhotoVaultScreen(
                     }
                 }
             } else {
-                if (isGridView) {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
+                val selectedPhotoIds by viewModel.selectedPhotoIds.collectAsStateWithLifecycle()
+                val isSelectionModeActive = selectedPhotoIds.isNotEmpty()
+                var searchQuery by remember { mutableStateOf("") }
+                var selectedCategoryFilter by remember { mutableStateOf("All") }
+
+                val filteredPhotos = remember(protectedPhotos, searchQuery, selectedCategoryFilter) {
+                    protectedPhotos.filter { photo ->
+                        val matchesSearch = searchQuery.isEmpty() || 
+                                            photo.displayName.contains(searchQuery, ignoreCase = true) || 
+                                            photo.tags.contains(searchQuery, ignoreCase = true) || 
+                                            photo.category.contains(searchQuery, ignoreCase = true)
+                        val matchesCategory = selectedCategoryFilter == "All" || photo.category.equals(selectedCategoryFilter, ignoreCase = true)
+                        matchesSearch && matchesCategory
+                    }
+                }
+
+                // 2.3 Search & Category filtering header view
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search vault file name, custom tags...") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search icon") },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear search query")
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("gallery_search_field"),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+
+                    // Categories custom filter row
+                    val categories = listOf("All", "Personal", "ID/Document", "Memory", "Receipt", "Financial", "Work")
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f)
-                            .testTag("protected_photos_grid"),
-                        contentPadding = PaddingValues(12.dp),
+                            .horizontalScroll(rememberScrollState())
+                            .padding(vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        items(protectedPhotos, key = { it.id }) { photo ->
-                            ProtectedGridItem(
-                                photo = photo,
-                                onClick = { viewModel.showPhotoDetail(photo) }
-                            )
+                        categories.forEach { cat ->
+                            val isSelected = selectedCategoryFilter == cat
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+                                    .clickable { selectedCategoryFilter = cat }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = cat,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
+                    }
+                }
+
+                if (filteredPhotos.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "No files match your filter settings.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.outline
+                        )
                     }
                 } else {
-                    // Default High Density List Layout as requested by High Density theme
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .testTag("protected_photos_list"),
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(protectedPhotos, key = { it.id }) { photo ->
-                            ProtectedHighDensityListItem(
-                                photo = photo,
-                                onClick = { viewModel.showPhotoDetail(photo) }
-                            )
+                    if (isGridView) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .testTag("protected_photos_grid"),
+                            contentPadding = PaddingValues(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(filteredPhotos, key = { it.id }) { photo ->
+                                ProtectedGridItem(
+                                    photo = photo,
+                                    onClick = { viewModel.showPhotoDetail(photo) },
+                                    isSelectionModeActive = isSelectionModeActive,
+                                    isSelected = selectedPhotoIds.contains(photo.id),
+                                    onToggleSelection = { viewModel.toggleSelectPhoto(photo.id) }
+                                )
+                            }
+                        }
+                    } else {
+                        // Default High Density List Layout as requested by High Density theme
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .testTag("protected_photos_list"),
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(filteredPhotos, key = { it.id }) { photo ->
+                                ProtectedHighDensityListItem(
+                                    photo = photo,
+                                    onClick = { viewModel.showPhotoDetail(photo) },
+                                    isSelectionModeActive = isSelectionModeActive,
+                                    isSelected = selectedPhotoIds.contains(photo.id),
+                                    onToggleSelection = { viewModel.toggleSelectPhoto(photo.id) }
+                                )
+                            }
                         }
                     }
                 }
+
+                // Smooth Floating Bulk Actions Card
+                AnimatedVisibility(
+                    visible = isSelectionModeActive,
+                    enter = fadeIn() + slideInVertically { it / 2 },
+                    exit = fadeOut() + slideOutVertically { it / 2 }
+                ) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp)
+                            .testTag("bulk_actions_card"),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(
+                                    text = "${selectedPhotoIds.size} selected",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "Bulk Integrity Actions",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
+                                )
+                            }
+                            
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // Verify
+                                IconButton(onClick = { viewModel.bulkVerifySelected() }) {
+                                    Icon(imageVector = Icons.Default.Verified, contentDescription = "Bulk Verify", tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                                }
+                                // Restore
+                                IconButton(onClick = { viewModel.bulkRestoreSelected() }) {
+                                    Icon(imageVector = Icons.Default.CloudDownload, contentDescription = "Bulk Restore", tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                                }
+                                // Recycle
+                                IconButton(onClick = { viewModel.bulkRecycleSelected() }) {
+                                    Icon(imageVector = Icons.Default.Delete, contentDescription = "Bulk Recycle", tint = MaterialTheme.colorScheme.error)
+                                }
+                                // Clear
+                                TextButton(onClick = { viewModel.clearSelection() }) {
+                                    Text("Cancel", color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                }
+                            }
+                        }
+                    }
                 }
+            }
                 }
                 TabType.DASHBOARD -> DashboardView(protectedPhotos = protectedPhotos, allLogs = allLogs, viewModel = viewModel)
                 TabType.AUDIT -> AuditLogView(allLogs = allLogs, viewModel = viewModel)
@@ -604,7 +759,8 @@ fun PhotoVaultScreen(
             onClose = { viewModel.closePhotoDetail() },
             onUnprotect = { viewModel.deleteProtectedPhoto(photo) },
             onRestore = { viewModel.restoreProtectedPhoto(photo) },
-            onVerify = { viewModel.verifySinglePhoto(photo) }
+            onVerify = { viewModel.verifySinglePhoto(photo) },
+            onAnalyzeAI = { viewModel.analyzeWithAI(photo) }
         )
     }
 
@@ -696,10 +852,14 @@ fun PhotoVaultScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ProtectedHighDensityListItem(
     photo: PhotoEntity,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    isSelectionModeActive: Boolean = false,
+    isSelected: Boolean = false,
+    onToggleSelection: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val formattedDate = remember(photo.createdTimestamp) {
@@ -711,14 +871,18 @@ fun ProtectedHighDensityListItem(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = { if (isSelectionModeActive) onToggleSelection() else onClick() },
+                onLongClick = onToggleSelection
+            )
+            .border(
+                width = if (isSelected) 2.dp else 1.dp,
+                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                shape = RoundedCornerShape(16.dp)
+            )
             .testTag("protected_photo_item_${photo.id}"),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-        ),
-        border = BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
         )
     ) {
         Column(
@@ -729,18 +893,32 @@ fun ProtectedHighDensityListItem(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Left thumbnail
+                // Left thumbnail or check icon
                 Box(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                 ) {
-                    AsyncPhotoThumbnail(
-                        uriString = photo.backupUri,
-                        modifier = Modifier.fillMaxSize(),
-                        maxDimension = 150
-                    )
+                    if (isSelected) {
+                        Box(
+                            modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "Selected",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    } else {
+                        AsyncPhotoThumbnail(
+                            uriString = photo.backupUri,
+                            modifier = Modifier.fillMaxSize(),
+                            maxDimension = 150
+                        )
+                    }
                 }
 
                 // Middle specs
@@ -769,13 +947,29 @@ fun ProtectedHighDensityListItem(
                     }
                 }
 
-                // Lock indicator icon
-                Icon(
-                    imageVector = Icons.Default.Lock,
-                    contentDescription = "Secured Lock icon",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
-                )
+                // Lock/Category Indicator label
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (photo.category.isNotEmpty() && photo.category != "Personal") {
+                        AssistChip(
+                            onClick = {},
+                            label = { Text(photo.category, fontSize = 9.sp) },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f),
+                                labelColor = MaterialTheme.colorScheme.primary
+                            ),
+                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = "Secured Lock icon",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -864,13 +1058,24 @@ fun ProtectedHighDensityListItem(
 @Composable
 fun ProtectedGridItem(
     photo: PhotoEntity,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    isSelectionModeActive: Boolean = false,
+    isSelected: Boolean = false,
+    onToggleSelection: () -> Unit = {}
 ) {
     Card(
         modifier = Modifier
             .aspectRatio(1f)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = { if (isSelectionModeActive) onToggleSelection() else onClick() },
+                onLongClick = onToggleSelection
+            )
+            .border(
+                width = if (isSelected) 3.dp else 1.dp,
+                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                shape = RoundedCornerShape(12.dp)
+            )
             .testTag("protected_photo_item_${photo.id}"),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant
@@ -914,6 +1119,31 @@ fun ProtectedGridItem(
                     tint = androidx.compose.ui.graphics.Color.White,
                     modifier = Modifier.size(12.dp)
                 )
+            }
+
+            // Selection Checkmark Overlay
+            if (isSelectionModeActive || isSelected) {
+                Box(
+                    modifier = Modifier
+                        .padding(6.dp)
+                        .size(24.dp)
+                        .align(Alignment.TopEnd)
+                        .background(
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.82f),
+                            shape = androidx.compose.foundation.shape.CircleShape
+                        )
+                        .border(1.5.dp, MaterialTheme.colorScheme.onPrimary, androidx.compose.foundation.shape.CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = "Selected",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
             }
 
             // Bottom display name card overlay
@@ -997,7 +1227,8 @@ fun PhotoDetailDialog(
     onClose: () -> Unit,
     onUnprotect: () -> Unit,
     onRestore: () -> Unit,
-    onVerify: () -> Unit
+    onVerify: () -> Unit,
+    onAnalyzeAI: () -> Unit
 ) {
     val context = LocalContext.current
     val formattedDate = remember(photo.createdTimestamp) {
@@ -1020,13 +1251,14 @@ fun PhotoDetailDialog(
             tonalElevation = 6.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 16.dp)
+                .padding(vertical = 8.dp)
                 .testTag("photo_detail_dialog")
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(16.dp)
+                    .verticalScroll(rememberScrollState())
             ) {
                 // Header Row
                 Row(
@@ -1054,13 +1286,53 @@ fun PhotoDetailDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Phase 14 AI Document Security Warning Banner
+                if (photo.category == "ID/Document" || photo.category == "Financial") {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f)
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = "Sensitive warning",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Column {
+                                Text(
+                                    "Sensitive Document Lock Active",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                Text(
+                                    "This contains credential, identity, or vital financial metadata. Secure physical double-copies active.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+                    }
+                }
 
                 // High Dimension Image Preview
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(200.dp)
+                        .height(180.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                 ) {
@@ -1071,13 +1343,12 @@ fun PhotoDetailDialog(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 // Details Fields
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f, fill = false)
                         .background(
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
                             shape = RoundedCornerShape(12.dp)
@@ -1095,6 +1366,53 @@ fun PhotoDetailDialog(
                         }
                     )
                     DividerValue()
+                    
+                    TextDetailItem(
+                        label = "Classification Category",
+                        value = photo.category,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    DividerValue()
+
+                    if (photo.description.isNotEmpty()) {
+                        TextDetailItem(
+                            label = "AI Cryptographic Description",
+                            value = photo.description
+                        )
+                        DividerValue()
+                    }
+
+                    if (photo.tags.isNotEmpty()) {
+                        Text(
+                            text = "AI Metadata Labels",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                        ) {
+                            photo.tags.split(",").forEach { tag ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.secondaryContainer)
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = tag.trim(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        }
+                        DividerValue()
+                    }
+
                     TextDetailItem(
                         label = "Display Name",
                         value = photo.displayName
@@ -1124,7 +1442,7 @@ fun PhotoDetailDialog(
                         label = "App Backup Location 1",
                         value = photo.backupUri,
                         fontFamily = FontFamily.Monospace,
-                        maxLines = 2
+                        maxLines = 1
                     )
                     DividerValue()
                     TextDetailItem(
@@ -1143,7 +1461,7 @@ fun PhotoDetailDialog(
                             label = "App Backup Location 2",
                             value = photo.backupUri2,
                             fontFamily = FontFamily.Monospace,
-                            maxLines = 2
+                            maxLines = 1
                         )
                         DividerValue()
                         TextDetailItem(
@@ -1167,13 +1485,39 @@ fun PhotoDetailDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
                 // Action Buttons Column with Restore option
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    // AI CONTENT ANALYSIS TRIGGER (Phase 13)
+                    Button(
+                        onClick = onAnalyzeAI,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .testTag("btn_analyze_photo_ai"),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FlashOn,
+                                contentDescription = "AI Action",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text("Perform Gemini Content Analysis", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        }
+                    }
+
                     if (photo.status != "HEALTHY") {
                         Button(
                             onClick = onRestore,
