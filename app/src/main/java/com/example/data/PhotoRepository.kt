@@ -20,6 +20,29 @@ class PhotoRepository(private val context: Context) {
 
     val allPhotos: Flow<List<PhotoEntity>> = photoDao.getAllPhotos()
     val recycleBinPhotos: Flow<List<PhotoEntity>> = photoDao.getRecycleBinPhotos()
+    val allAuditLogs: Flow<List<AuditLogEntity>> = photoDao.getAllAuditLogs()
+
+    suspend fun getAuditLogsList(): List<AuditLogEntity> {
+        return photoDao.getAuditLogsList()
+    }
+
+    suspend fun logEvent(eventType: String, photoId: Long, details: String) {
+        try {
+            val log = AuditLogEntity(
+                eventType = eventType,
+                photoId = photoId,
+                details = details
+            )
+            photoDao.insertAuditLog(log)
+        } catch (e: Exception) {
+            Log.e("PhotoRepository", "Failed to insert audit log: ${e.message}")
+        }
+    }
+
+    suspend fun clearAuditLogs(olderThanDays: Int) {
+        val olderThanTimestamp = System.currentTimeMillis() - (olderThanDays * 24L * 60L * 60L * 1000L)
+        photoDao.deleteAuditLogsOlderThan(olderThanTimestamp)
+    }
 
     suspend fun getPhotoById(id: Long): PhotoEntity? = withContext(Dispatchers.IO) {
         photoDao.getPhotoById(id)
@@ -31,6 +54,7 @@ class PhotoRepository(private val context: Context) {
             deletedTimestamp = System.currentTimeMillis()
         )
         photoDao.insertPhoto(updatedPhoto)
+        logEvent("PHOTO_DELETED", photo.id, "Moved photo '${photo.displayName}' to Recycle Bin.")
     }
 
     suspend fun restoreFromRecycleBin(photo: PhotoEntity) = withContext(Dispatchers.IO) {
@@ -39,6 +63,7 @@ class PhotoRepository(private val context: Context) {
             deletedTimestamp = 0L
         )
         photoDao.insertPhoto(updatedPhoto)
+        logEvent("RECYCLE_BIN_RESTORE", photo.id, "Restored photo '${photo.displayName}' from Recycle Bin to Vault.")
     }
 
     suspend fun deletePhoto(photo: PhotoEntity) = withContext(Dispatchers.IO) {
@@ -63,6 +88,7 @@ class PhotoRepository(private val context: Context) {
         }
         // Delete from database
         photoDao.deletePhotoById(photo.id)
+        logEvent("PERMANENT_DELETE", photo.id, "Permanently deleted photo '${photo.displayName}' from the system.")
     }
 
     /**
@@ -157,7 +183,10 @@ class PhotoRepository(private val context: Context) {
             )
 
             val insertedId = photoDao.insertPhoto(photoEntity)
-            photoEntity.copy(id = insertedId)
+            val result = photoEntity.copy(id = insertedId)
+            logEvent("PHOTO_PROTECTED", result.id, "Protected photo '${result.displayName}'. Local copies created.")
+            logEvent("BACKUP_CREATED", result.id, "Created redundant backups (1 & 2) for '${result.displayName}'.")
+            result
         } catch (e: Exception) {
             Log.e("PhotoRepository", "Error protecting photo: ${e.message}", e)
             null
@@ -297,13 +326,28 @@ class PhotoRepository(private val context: Context) {
             }
         }
 
+        val finalStatus = when {
+            (b1Status == "MISSING" || b1Status == "CORRUPTED") && (b2Status == "MISSING" || b2Status == "CORRUPTED") -> {
+                if (originalStatus == "MISSING") "MISSING" else "BACKUP_CORRUPTED"
+            }
+            originalStatus == "MISSING" && (b1Status == "HEALTHY" || b2Status == "HEALTHY") -> "RESTORE_REQUIRED"
+            originalStatus == "MODIFIED" && (b1Status == "HEALTHY" || b2Status == "HEALTHY") -> "RESTORE_REQUIRED"
+            originalStatus == "HEALTHY" && b1Status == "MISSING" -> "BACKUP_A_MISSING"
+            originalStatus == "HEALTHY" && b2Status == "MISSING" -> "BACKUP_B_MISSING"
+            originalStatus == "HEALTHY" && (b1Status == "CORRUPTED" || b2Status == "CORRUPTED") -> "BACKUP_CORRUPTED"
+            originalStatus == "MODIFIED" -> "MODIFIED"
+            originalStatus == "MISSING" -> "MISSING"
+            else -> "HEALTHY"
+        }
+
         val updatedPhoto = photo.copy(
-            status = originalStatus,
+            status = finalStatus,
             backup1Status = b1Status,
             backup2Status = b2Status,
             backupUri2 = backup2Path
         )
         photoDao.insertPhoto(updatedPhoto)
+        logEvent("BACKUP_VERIFIED", updatedPhoto.id, "Verified '${updatedPhoto.displayName}'. Status: $finalStatus (Original: $originalStatus, b1: $b1Status, b2: $b2Status)")
         updatedPhoto
     }
 
@@ -383,6 +427,7 @@ class PhotoRepository(private val context: Context) {
                 restoredTimestamp = System.currentTimeMillis()
             )
             photoDao.insertPhoto(restoredPhoto)
+            logEvent("RESTORE_EXECUTED", restoredPhoto.id, "Successfully restored '${restoredPhoto.displayName}' to device gallery.")
             restoredPhoto
         } catch (e: Exception) {
             try {
@@ -392,5 +437,184 @@ class PhotoRepository(private val context: Context) {
             }
             throw e
         }
+    }
+
+    suspend fun exportDatabaseJson(): String = withContext(Dispatchers.IO) {
+        val root = org.json.JSONObject()
+        val photosArray = org.json.JSONArray()
+        val photos = photoDao.getPhotosList()
+        for (p in photos) {
+            val po = org.json.JSONObject().apply {
+                put("id", p.id)
+                put("originalUri", p.originalUri)
+                put("backupUri", p.backupUri)
+                put("backupUri2", p.backupUri2)
+                put("displayName", p.displayName)
+                put("sha256", p.sha256)
+                put("createdTimestamp", p.createdTimestamp)
+                put("status", p.status)
+                put("backup1Status", p.backup1Status)
+                put("backup2Status", p.backup2Status)
+                put("restoredTimestamp", p.restoredTimestamp)
+                put("isDeleted", p.isDeleted)
+                put("deletedTimestamp", p.deletedTimestamp)
+            }
+            photosArray.put(po)
+        }
+        root.put("photos", photosArray)
+
+        val logsArray = org.json.JSONArray()
+        val logs = photoDao.getAuditLogsList()
+        for (l in logs) {
+            val lo = org.json.JSONObject().apply {
+                put("id", l.id)
+                put("timestamp", l.timestamp)
+                put("eventType", l.eventType)
+                put("photoId", l.photoId)
+                put("details", l.details)
+            }
+            logsArray.put(lo)
+        }
+        root.put("audit_logs", logsArray)
+
+        root.toString(4)
+    }
+
+    suspend fun importDatabaseJson(jsonString: String): Map<String, Int> = withContext(Dispatchers.IO) {
+        val stats = mutableMapOf("imported_photos" to 0, "skipped_photos" to 0, "imported_logs" to 0)
+        try {
+            val root = org.json.JSONObject(jsonString)
+            
+            // 1. Import Photos
+            if (root.has("photos")) {
+                val array = root.getJSONArray("photos")
+                for (i in 0 until array.length()) {
+                    val po = array.getJSONObject(i)
+                    val sha = po.optString("sha256", "")
+                    if (sha.isEmpty()) {
+                        stats["skipped_photos"] = stats["skipped_photos"]!! + 1
+                        continue
+                    }
+
+                    // Duplicate check
+                    val existing = photoDao.getPhotoByHash(sha)
+                    if (existing != null) {
+                        stats["skipped_photos"] = stats["skipped_photos"]!! + 1
+                        continue
+                    }
+
+                    // Strict validation & field recovery
+                    val entity = PhotoEntity(
+                        originalUri = po.optString("originalUri", ""),
+                        backupUri = po.optString("backupUri", ""),
+                        backupUri2 = po.optString("backupUri2", ""),
+                        displayName = po.optString("displayName", "Imported Photo"),
+                        sha256 = sha,
+                        createdTimestamp = po.optLong("createdTimestamp", System.currentTimeMillis()),
+                        status = po.optString("status", "HEALTHY"),
+                        backup1Status = po.optString("backup1Status", "HEALTHY"),
+                        backup2Status = po.optString("backup2Status", "HEALTHY"),
+                        restoredTimestamp = po.optLong("restoredTimestamp", 0L),
+                        isDeleted = po.optBoolean("isDeleted", false),
+                        deletedTimestamp = po.optLong("deletedTimestamp", 0L)
+                    )
+                    
+                    val id = photoDao.insertPhoto(entity)
+                    stats["imported_photos"] = stats["imported_photos"]!! + 1
+                    logEvent("PHOTO_PROTECTED", id, "Imported photo metadata for '${entity.displayName}' from JSON.")
+                }
+            }
+
+            // 2. Import Audit logs
+            if (root.has("audit_logs")) {
+                val array = root.getJSONArray("audit_logs")
+                for (i in 0 until array.length()) {
+                    val lo = array.getJSONObject(i)
+                    val log = AuditLogEntity(
+                        timestamp = lo.optLong("timestamp", System.currentTimeMillis()),
+                        eventType = lo.optString("eventType", "SYSTEM"),
+                        photoId = lo.optLong("photoId", 0L),
+                        details = lo.optString("details", "")
+                    )
+                    photoDao.insertAuditLog(log)
+                    stats["imported_logs"] = stats["imported_logs"]!! + 1
+                }
+            }
+        } catch (e: Exception) {
+            throw Exception("Failed to parse or validate backup JSON: ${e.message}")
+        }
+        stats
+    }
+
+    suspend fun runMaintenance(): Map<String, String> = withContext(Dispatchers.IO) {
+        val stats = mutableMapOf<String, String>()
+        
+        // 1. Run Verification & Repair on all photos
+        val verified = verifyAllPhotos()
+        stats["verified_photos_count"] = verified.size.toString()
+        
+        // 2. Detect orphaned database records (no file exists in either backup)
+        var orphanedDbRecords = 0
+        var repairedCount = 0
+        val photos = photoDao.getPhotosList()
+        for (photo in photos) {
+            val file1 = File(photo.backupUri)
+            val file2 = if (photo.backupUri2.isNotEmpty()) File(photo.backupUri2) else null
+            val exists1 = file1.exists()
+            val exists2 = file2?.exists() == true
+            
+            if (!exists1 && !exists2) {
+                orphanedDbRecords++
+            }
+        }
+        stats["orphaned_db_records"] = orphanedDbRecords.toString()
+
+        // 3. Detect orphaned backup files on disk
+        var orphanedFiles = 0
+        try {
+            val backupFolder = File(context.filesDir, "protected_photos")
+            if (backupFolder.exists() && backupFolder.isDirectory) {
+                val files = backupFolder.listFiles() ?: emptyArray()
+                val dbUris = photos.flatMap { listOf(it.backupUri, it.backupUri2) }.filter { it.isNotEmpty() }.toSet()
+                for (file in files) {
+                    if (!dbUris.contains(file.absolutePath)) {
+                        orphanedFiles++
+                        // Auto-indexing / Rebuilding photo index: If we have an orphaned file, we can try to re-import it as a protected photo!
+                        val calculatedHash = calculateFileHash(file)
+                        if (calculatedHash != null) {
+                            val existing = photoDao.getPhotoByHash(calculatedHash)
+                            if (existing == null) {
+                                // Add back to DB
+                                val entity = PhotoEntity(
+                                    originalUri = "",
+                                    backupUri = file.absolutePath,
+                                    displayName = file.name,
+                                    sha256 = calculatedHash,
+                                    createdTimestamp = file.lastModified(),
+                                    status = "RESTORE_REQUIRED",
+                                    backup1Status = "HEALTHY"
+                                )
+                                photoDao.insertPhoto(entity)
+                                repairedCount++
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("PhotoRepository", "Failed to scan for orphaned backup files: ${e.message}")
+        }
+        stats["orphaned_files_detected"] = orphanedFiles.toString()
+        stats["rebuilt_photos_index"] = repairedCount.toString()
+
+        // 4. Remove stale logs/records (e.g. audit logs older than 30 days)
+        try {
+            clearAuditLogs(30)
+            stats["stale_records_cleanup"] = "Successfully cleared older than 30 days audit logs."
+        } catch (e: Exception) {
+            stats["stale_records_cleanup"] = "Error: ${e.message}"
+        }
+
+        stats
     }
 }

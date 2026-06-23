@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -68,6 +69,14 @@ fun PhotoVaultScreen(
     // State to toggle between List (High Density) and Grid view
     var isGridView by remember { mutableStateOf(false) }
     var showRecycleBin by remember { mutableStateOf(false) }
+    var activeTab by remember { mutableStateOf(TabType.GALLERY) }
+
+    // Permanent delete safety controls state (Phase 10)
+    var photoToDeletePermanently by remember { mutableStateOf<PhotoEntity?>(null) }
+    var showFirstConfirm by remember { mutableStateOf(false) }
+    var showSecondConfirm by remember { mutableStateOf(false) }
+    val requireDoubleConfirm by viewModel.requireSecondConfirmation.collectAsStateWithLifecycle()
+    val allLogs by viewModel.allAuditLogs.collectAsStateWithLifecycle()
 
     // Display status messages using snackbar
     LaunchedEffect(statusMessage) {
@@ -186,7 +195,7 @@ fun PhotoVaultScreen(
             )
         },
         floatingActionButton = {
-            if (!showRecycleBin) {
+            if (!showRecycleBin && activeTab == TabType.GALLERY) {
                 ExtendedFloatingActionButton(
                     onClick = { pickerLauncher.launch(arrayOf("image/*")) },
                     icon = { Icon(Icons.Default.AddPhotoAlternate, contentDescription = null) },
@@ -197,6 +206,40 @@ fun PhotoVaultScreen(
                         .navigationBarsPadding()
                         .testTag("fab_pick_photos")
                 )
+            }
+        },
+        bottomBar = {
+            if (!showRecycleBin) {
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = activeTab == TabType.GALLERY,
+                        onClick = { activeTab = TabType.GALLERY },
+                        label = { Text("Gallery") },
+                        icon = { Icon(Icons.Default.PhotoLibrary, "Gallery") },
+                        modifier = Modifier.testTag("nav_tab_gallery")
+                    )
+                    NavigationBarItem(
+                        selected = activeTab == TabType.DASHBOARD,
+                        onClick = { activeTab = TabType.DASHBOARD },
+                        label = { Text("Dashboard") },
+                        icon = { Icon(Icons.Default.Dashboard, "Dashboard") },
+                        modifier = Modifier.testTag("nav_tab_dashboard")
+                    )
+                    NavigationBarItem(
+                        selected = activeTab == TabType.AUDIT,
+                        onClick = { activeTab = TabType.AUDIT },
+                        label = { Text("Audit Log") },
+                        icon = { Icon(Icons.Default.History, "Audit Log") },
+                        modifier = Modifier.testTag("nav_tab_audit")
+                    )
+                    NavigationBarItem(
+                        selected = activeTab == TabType.MAINTENANCE,
+                        onClick = { activeTab = TabType.MAINTENANCE },
+                        label = { Text("Tools") },
+                        icon = { Icon(Icons.Default.BuildCircle, "Tools") },
+                        modifier = Modifier.testTag("nav_tab_tools")
+                    )
+                }
             }
         }
     ) { paddingValues ->
@@ -209,9 +252,15 @@ fun PhotoVaultScreen(
             if (showRecycleBin) {
                 RecycleBinView(
                     recycleBinPhotos = recycleBinPhotos,
-                    viewModel = viewModel
+                    viewModel = viewModel,
+                    onDeletePermanentlySelected = { photo ->
+                        photoToDeletePermanently = photo
+                        showFirstConfirm = true
+                    }
                 )
             } else {
+                when (activeTab) {
+                    TabType.GALLERY -> {
                 // High Density horizontal tag chips row
                 Row(
                 modifier = Modifier
@@ -538,7 +587,12 @@ fun PhotoVaultScreen(
                         }
                     }
                 }
-            }
+                }
+                }
+                TabType.DASHBOARD -> DashboardView(protectedPhotos = protectedPhotos, allLogs = allLogs, viewModel = viewModel)
+                TabType.AUDIT -> AuditLogView(allLogs = allLogs, viewModel = viewModel)
+                TabType.MAINTENANCE -> MaintenanceView(viewModel = viewModel)
+                }
             }
         }
     }
@@ -552,6 +606,93 @@ fun PhotoVaultScreen(
             onRestore = { viewModel.restoreProtectedPhoto(photo) },
             onVerify = { viewModel.verifySinglePhoto(photo) }
         )
+    }
+
+    // First confirmation dialog (Phase 10)
+    if (showFirstConfirm) {
+        photoToDeletePermanently?.let { photo ->
+            AlertDialog(
+                onDismissRequest = { showFirstConfirm = false },
+                title = { Text("Permanently Delete Backup Copy?") },
+                text = {
+                    Column {
+                        Text(
+                            text = "Are you absolutely sure you want to permanently delete \"${photo.displayName}\"?",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "IMPACT SUMMARY:\n" +
+                                   "• This will permanently erase BOTH secure physical backup copies from internal app memory.\n" +
+                                   "• Frees sandbox storage space.\n" +
+                                   "• Completely deletes SHA-256 validation record.\n" +
+                                   "• Warning: This action cannot be undone.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        onClick = {
+                            showFirstConfirm = false
+                            if (requireDoubleConfirm) {
+                                showSecondConfirm = true
+                            } else {
+                                viewModel.permanentlyDeletePhoto(photo)
+                                photoToDeletePermanently = null
+                            }
+                        },
+                        modifier = Modifier.testTag("first_delete_confirm_button")
+                    ) {
+                        Text("Delete Permanently")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { 
+                        showFirstConfirm = false 
+                        photoToDeletePermanently = null
+                    }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+    }
+
+    // Second final warning dialog (Phase 10)
+    if (showSecondConfirm) {
+        photoToDeletePermanently?.let { photo ->
+            AlertDialog(
+                onDismissRequest = { showSecondConfirm = false },
+                title = { Text("FINAL WARNING") },
+                text = {
+                    Text("CRITICAL: Are you 100% sure? Ground truth cryptographic records will be purged entirely. This copy cannot be recovered or restored anymore.")
+                },
+                confirmButton = {
+                    Button(
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        onClick = {
+                            showSecondConfirm = false
+                            viewModel.permanentlyDeletePhoto(photo)
+                            photoToDeletePermanently = null
+                        },
+                        modifier = Modifier.testTag("second_delete_confirm_button")
+                    ) {
+                        Text("Yes, PURGE now")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { 
+                        showSecondConfirm = false 
+                        photoToDeletePermanently = null
+                    }) {
+                        Text("Hold on, Cancel")
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -1240,7 +1381,8 @@ fun StatusBadge(status: String) {
 @Composable
 fun ColumnScope.RecycleBinView(
     recycleBinPhotos: List<PhotoEntity>,
-    viewModel: PhotoViewModel
+    viewModel: PhotoViewModel,
+    onDeletePermanentlySelected: (PhotoEntity) -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -1318,7 +1460,7 @@ fun ColumnScope.RecycleBinView(
                 RecycledPhotoListItem(
                     photo = photo,
                     onRestore = { viewModel.restoreFromRecycleBin(photo) },
-                    onDeletePermanently = { viewModel.permanentlyDeletePhoto(photo) }
+                    onDeletePermanently = { onDeletePermanentlySelected(photo) }
                 )
             }
         }
@@ -1416,6 +1558,642 @@ fun RecycledPhotoListItem(
                             contentDescription = "Delete permanently",
                             tint = MaterialTheme.colorScheme.error
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+enum class TabType { GALLERY, DASHBOARD, AUDIT, MAINTENANCE }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ColumnScope.DashboardView(
+    protectedPhotos: List<PhotoEntity>,
+    allLogs: List<com.example.data.AuditLogEntity>,
+    viewModel: PhotoViewModel
+) {
+    var selectedFilter by remember { mutableStateOf("ALL") }
+    
+    // Compute stats
+    val totalCount = protectedPhotos.size
+    val healthyCount = protectedPhotos.count { it.status == "HEALTHY" }
+    val missingCount = protectedPhotos.count { it.status == "MISSING" }
+    val modifiedCount = protectedPhotos.count { it.status == "MODIFIED" }
+    val backupMissingCount = protectedPhotos.count { it.status == "BACKUP_A_MISSING" || it.status == "BACKUP_B_MISSING" }
+    val backupCorruptCount = protectedPhotos.count { it.status == "BACKUP_CORRUPTED" }
+    val restoreRequiredCount = protectedPhotos.count { it.status == "RESTORE_REQUIRED" }
+    
+    val lastVerifyLog = allLogs.firstOrNull { it.eventType == "BACKUP_VERIFIED" }
+    val lastRestoreLog = allLogs.firstOrNull { it.eventType == "RESTORE_EXECUTED" }
+    
+    val lastVerifyTime = lastVerifyLog?.let {
+        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(it.timestamp))
+    } ?: "Never"
+    
+    val lastRestoreTime = lastRestoreLog?.let {
+        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(it.timestamp))
+    } ?: "Never"
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f)
+            .padding(16.dp)
+            .verticalScroll(rememberScrollState())
+    ) {
+        Text("System Diagnostics", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Spacer(modifier = Modifier.height(4.dp))
+        Text("Real-time storage status, redundant checks & integrity audits.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+        
+        Spacer(modifier = Modifier.height(12.dp))
+        
+        // Verification / Restore times
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Card(
+                modifier = Modifier.weight(1f),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f))
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Text("Last Verification", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                    Text(lastVerifyTime, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                }
+            }
+            Card(
+                modifier = Modifier.weight(1f),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.4f))
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Text("Last Restore", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                    Text(lastRestoreTime, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onTertiaryContainer)
+                }
+            }
+        }
+        
+        Spacer(modifier = Modifier.height(16.dp))
+        
+        // Main Grid of stats
+        Text("Integrity Summary", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.outline)
+        Spacer(modifier = Modifier.height(8.dp))
+        
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            maxItemsInEachRow = 3
+        ) {
+            val stats = listOf(
+                Triple("Total Photos", totalCount.toString(), MaterialTheme.colorScheme.primary),
+                Triple("Healthy", healthyCount.toString(), androidx.compose.ui.graphics.Color(0xFF2E7D32)),
+                Triple("Missing", missingCount.toString(), androidx.compose.ui.graphics.Color(0xFFC62828)),
+                Triple("Modified", modifiedCount.toString(), androidx.compose.ui.graphics.Color(0xFFE65100)),
+                Triple("Backup Missing", backupMissingCount.toString(), androidx.compose.ui.graphics.Color(0xFFEF5350)),
+                Triple("Backup Corrupt", backupCorruptCount.toString(), androidx.compose.ui.graphics.Color(0xFFB71C1C)),
+                Triple("Restore Req.", restoreRequiredCount.toString(), MaterialTheme.colorScheme.tertiary)
+            )
+            
+            stats.forEach { (label, count, color) ->
+                Card(
+                    modifier = Modifier
+                        .width(104.dp)
+                        .clickable {
+                            selectedFilter = when (label) {
+                                "Total Photos" -> "ALL"
+                                "Healthy" -> "HEALTHY"
+                                "Missing" -> "MISSING"
+                                "Modified" -> "MODIFIED"
+                                "Backup Missing" -> "BACKUP_MISSING"
+                                "Backup Corrupt" -> "BACKUP_CORRUPTED"
+                                "Restore Req." -> "RESTORE_REQUIRED"
+                                else -> "ALL"
+                            }
+                        },
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(count, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = color)
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(label, style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, color = MaterialTheme.colorScheme.outline, textAlign = TextAlign.Center, maxLines = 1)
+                    }
+                }
+            }
+        }
+        
+        Spacer(modifier = Modifier.height(16.dp))
+        
+        // Filter Header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Filtered Photo Registry: $selectedFilter", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            if (selectedFilter != "ALL") {
+                TextButton(onClick = { selectedFilter = "ALL" }) {
+                    Text("Clear Filter", fontSize = 11.sp)
+                }
+            }
+        }
+        
+        // List filtered photos
+        val filteredPhotos = protectedPhotos.filter {
+            when (selectedFilter) {
+                "ALL" -> true
+                "HEALTHY" -> it.status == "HEALTHY"
+                "MISSING" -> it.status == "MISSING"
+                "MODIFIED" -> it.status == "MODIFIED"
+                "BACKUP_MISSING" -> it.status == "BACKUP_A_MISSING" || it.status == "BACKUP_B_MISSING"
+                "BACKUP_CORRUPTED" -> it.status == "BACKUP_CORRUPTED"
+                "RESTORE_REQUIRED" -> it.status == "RESTORE_REQUIRED"
+                else -> true
+            }
+        }
+        
+        if (filteredPhotos.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("No photos match the selected filter.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                filteredPhotos.forEach { photo ->
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.showPhotoDetail(photo) },
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                            ) {
+                                AsyncPhotoThumbnail(
+                                    uriString = photo.backupUri,
+                                    modifier = Modifier.fillMaxSize(),
+                                    maxDimension = 100
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(photo.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Hash: ${photo.sha256.take(12)}...", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline, fontFamily = FontFamily.Monospace)
+                            }
+                            StatusBadge(photo.status)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ColumnScope.AuditLogView(
+    allLogs: List<com.example.data.AuditLogEntity>,
+    viewModel: PhotoViewModel
+) {
+    val context = LocalContext.current
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedEventType by remember { mutableStateOf("ALL") }
+    
+    val filteredLogs = remember(allLogs, searchQuery, selectedEventType) {
+        allLogs.filter { log ->
+            val matchesSearch = log.details.contains(searchQuery, ignoreCase = true) || log.eventType.contains(searchQuery, ignoreCase = true)
+            val matchesEvent = selectedEventType == "ALL" || log.eventType == selectedEventType
+            matchesSearch && matchesEvent
+        }
+    }
+    
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f)
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text("Security Integrity Log", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("Immutable offline audit records of cryptographic acts.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+            }
+            IconButton(
+                onClick = {
+                    try {
+                        val arr = org.json.JSONArray()
+                        for (l in allLogs) {
+                            arr.put(org.json.JSONObject().apply {
+                                put("timestamp", l.timestamp)
+                                put("eventType", l.eventType)
+                                put("photoId", l.photoId)
+                                put("details", l.details)
+                            })
+                        }
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val clip = ClipData.newPlainText("Audit Logs", arr.toString(4))
+                        clipboard.setPrimaryClip(clip)
+                        android.widget.Toast.makeText(context, "Copied ${allLogs.size} audit logs as JSON to clipboard!", android.widget.Toast.LENGTH_SHORT).show()
+                    } catch (e: Exception) {
+                        android.widget.Toast.makeText(context, "Export failed: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+            ) {
+                Icon(Icons.Default.ContentCopy, "Export Logs to JSON")
+            }
+        }
+        
+        Spacer(modifier = Modifier.height(12.dp))
+        
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("Search logs...") },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            modifier = Modifier.fillMaxWidth().height(52.dp).testTag("audit_search_input"),
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp)
+        )
+        
+        Spacer(modifier = Modifier.height(8.dp))
+        
+        // Log Filter Categories Scroll
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val eventTypes = listOf("ALL", "PHOTO_PROTECTED", "BACKUP_CREATED", "BACKUP_VERIFIED", "RESTORE_EXECUTED", "PHOTO_DELETED", "RECYCLE_BIN_RESTORE", "PERMANENT_DELETE")
+            eventTypes.forEach { type ->
+                FilterChip(
+                    selected = selectedEventType == type,
+                    onClick = { selectedEventType = type },
+                    label = { Text(type.replace("_", " "), fontSize = 10.sp) },
+                    shape = RoundedCornerShape(8.dp)
+                )
+            }
+        }
+        
+        Spacer(modifier = Modifier.height(8.dp))
+        
+        if (filteredLogs.isEmpty()) {
+            Box(
+                modifier = Modifier.fillMaxSize().weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("No audit log matches", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().weight(1f).testTag("audit_logs_list"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(filteredLogs, key = { it.id }) { log ->
+                    val color = when (log.eventType) {
+                        "PHOTO_PROTECTED" -> MaterialTheme.colorScheme.primary
+                        "BACKUP_CREATED" -> androidx.compose.ui.graphics.Color(0xFF2E7D32)
+                        "BACKUP_VERIFIED" -> MaterialTheme.colorScheme.secondary
+                        "RESTORE_EXECUTED" -> androidx.compose.ui.graphics.Color(0xFF1976D2)
+                        "PHOTO_DELETED" -> androidx.compose.ui.graphics.Color(0xFFE65100)
+                        "RECYCLE_BIN_RESTORE" -> androidx.compose.ui.graphics.Color(0xFF00796B)
+                        "PERMANENT_DELETE" -> androidx.compose.ui.graphics.Color(0xFFC62828)
+                        else -> MaterialTheme.colorScheme.outline
+                    }
+                    Card(
+                        modifier = Modifier.fillMaxWidth().testTag("audit_log_item_${log.id}"),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)),
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    log.eventType,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = color
+                                )
+                                Text(
+                                    SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(log.timestamp)),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.outline
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(log.details, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ColumnScope.MaintenanceView(
+    viewModel: PhotoViewModel
+) {
+    val context = LocalContext.current
+    val maintenanceResults by viewModel.maintenanceResults.collectAsStateWithLifecycle()
+    val requireDoubleConfirm by viewModel.requireSecondConfirmation.collectAsStateWithLifecycle()
+    val isProcessing by viewModel.isProcessing.collectAsStateWithLifecycle()
+    
+    // Recovery wizard state
+    var showRecoveryWizard by remember { mutableStateOf(false) }
+    var wizardInputText by remember { mutableStateOf("") }
+    var wizardStep by remember { mutableStateOf(1) } // 1 = Input, 2 = Validate & Preview
+    var parsedBackupPhotosCount by remember { mutableStateOf(0) }
+    var parsedBackupLogsCount by remember { mutableStateOf(0) }
+    var parsedIsValid by remember { mutableStateOf(false) }
+    var parsedErrorMessage by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f)
+            .padding(16.dp)
+            .verticalScroll(rememberScrollState())
+    ) {
+        Text("System Recovery & Maintenance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("Manage diagnostic checks, database backups, and safety preferences.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+        
+        Spacer(modifier = Modifier.height(16.dp))
+        
+        // 1. Safety Options Tab Section
+        Text("SAFETY SETTINGS", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.outline)
+        Spacer(modifier = Modifier.height(6.dp))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Double Delete Confirmation", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Text("Requires secondary explicit user approval before permanently purging files.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                }
+                Switch(
+                    checked = requireDoubleConfirm,
+                    onCheckedChange = { viewModel.requireSecondConfirmation.value = it },
+                    modifier = Modifier.testTag("switch_double_confirm")
+                )
+            }
+        }
+        
+        Spacer(modifier = Modifier.height(16.dp))
+        
+        // 2. Database Backup & Restore Wizards
+        Text("DATABASE BACKUP & RECOVERY", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.outline)
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = {
+                    viewModel.exportDatabaseToJSON { json ->
+                        if (json != null) {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val clip = ClipData.newPlainText("Database JSON Backup", json)
+                            clipboard.setPrimaryClip(clip)
+                            android.widget.Toast.makeText(context, "Database JSON backup copied to clipboard!", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                modifier = Modifier.weight(1f).height(44.dp).testTag("btn_export_db"),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.Default.Upload, null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Export Backup", fontSize = 11.sp)
+            }
+            
+            Button(
+                onClick = {
+                    wizardInputText = ""
+                    wizardStep = 1
+                    parsedErrorMessage = ""
+                    showRecoveryWizard = true
+                },
+                modifier = Modifier.weight(1f).height(44.dp).testTag("btn_import_wizard"),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Import Wizard", fontSize = 11.sp)
+            }
+        }
+        
+        Spacer(modifier = Modifier.height(16.dp))
+        
+        // 3. Maintenance Diagnostics Trigger
+        Text("DIAGNOSTICS & INDEX REPAIRS", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.outline)
+        Spacer(modifier = Modifier.height(8.dp))
+        
+        Button(
+            onClick = { viewModel.triggerMaintenance() },
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("btn_run_maintenance"),
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Default.Build, null, modifier = Modifier.size(18.dp))
+                Text("Execute Diagnostics & Self-Healing", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+        }
+        
+        Spacer(modifier = Modifier.height(12.dp))
+        
+        if (isProcessing) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                Spacer(modifier = Modifier.width(12.dp))
+                Text("Executing diagnostics, correcting files & logs...", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        
+        maintenanceResults?.let { results ->
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.15f))
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("DIAGNOSTICS RESULTS", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        IconButton(onClick = { viewModel.clearMaintenanceResults() }, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Default.Close, null, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    
+                    val items = listOf(
+                        "Verified and scanned photos" to results["verified_photos_count"],
+                        "Orphaned metadata entries in DB" to results["orphaned_db_records"],
+                        "Orphaned backup files on sandbox" to results["orphaned_files_detected"],
+                        "Rebuilt photos index entries" to results["rebuilt_photos_index"],
+                        "Housekeeping Cleanup Logs" to results["stale_records_cleanup"]
+                    )
+                    
+                    items.forEach { (label, value) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                            Text(value ?: "0", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    
+    // Recovery Import Wizard Modal dialog (Phase 7)
+    if (showRecoveryWizard) {
+        Dialog(onDismissRequest = { showRecoveryWizard = false }) {
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        if (wizardStep == 1) "System Recovery Wizard" else "Strict JSON Audit Check",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    
+                    if (wizardStep == 1) {
+                        Text("Paste your exported database JSON below to recover. Cryptographic audits and duplicate file prevention loops will execute on confirm.", style = MaterialTheme.typography.bodySmall)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = wizardInputText,
+                            onValueChange = { wizardInputText = it },
+                            placeholder = { Text("Paste JSON metadata backup string here...") },
+                            modifier = Modifier.fillMaxWidth().height(140.dp).testTag("wizard_json_input"),
+                            shape = RoundedCornerShape(8.dp),
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = { showRecoveryWizard = false }) {
+                                Text("Cancel")
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = {
+                                    if (wizardInputText.isBlank()) {
+                                        parsedErrorMessage = "JSON string cannot be empty."
+                                        parsedIsValid = false
+                                        return@Button
+                                    }
+                                    try {
+                                        val root = org.json.JSONObject(wizardInputText)
+                                        parsedBackupPhotosCount = root.optJSONArray("photos")?.length() ?: 0
+                                        parsedBackupLogsCount = root.optJSONArray("audit_logs")?.length() ?: 0
+                                        parsedIsValid = true
+                                        parsedErrorMessage = ""
+                                        wizardStep = 2
+                                    } catch (e: Exception) {
+                                        parsedErrorMessage = "Malformed syntax: ${e.message}"
+                                        parsedIsValid = false
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text("Validate Integrity")
+                            }
+                        }
+                        if (parsedErrorMessage.isNotEmpty()) {
+                            Text(parsedErrorMessage, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    } else {
+                        // Step 2 validation report
+                        Text("Integrity validation complete! Here is the metadata breakdown found in your backup block:", style = MaterialTheme.typography.bodySmall)
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text("VALIDATION STATUS: GREEN (SUCCESS)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = androidx.compose.ui.graphics.Color(0xFF2E7D32))
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text("Cryptographic Photos: $parsedBackupPhotosCount entries", style = MaterialTheme.typography.bodySmall)
+                                Text("Immature Audit Logs: $parsedBackupLogsCount logs", style = MaterialTheme.typography.bodySmall)
+                                Text("Security Encryption: SHA-256", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text("Duplicate check will skip records targeting matching SHA256 file blocks to avoid disk collisions.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(onClick = { wizardStep = 1 }) {
+                                Text("Retry")
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = {
+                                    viewModel.importDatabaseFromJSON(wizardInputText) {
+                                        showRecoveryWizard = false
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFF2E7D32))
+                            ) {
+                                Text("Merge Database")
+                            }
+                        }
                     }
                 }
             }

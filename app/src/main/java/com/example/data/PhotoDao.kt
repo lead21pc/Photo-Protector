@@ -28,4 +28,21 @@ interface PhotoDao {
 
     @Query("SELECT * FROM protected_photos WHERE id = :id LIMIT 1")
     suspend fun getPhotoById(id: Long): PhotoEntity?
+
+    // --- Audit Log Queries ---
+    @Query("SELECT * FROM audit_logs ORDER BY timestamp DESC")
+    fun getAllAuditLogs(): Flow<List<AuditLogEntity>>
+
+    @Query("SELECT * FROM audit_logs ORDER BY timestamp DESC")
+    suspend fun getAuditLogsList(): List<AuditLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAuditLog(log: AuditLogEntity): Long
+
+    @Query("DELETE FROM audit_logs WHERE id = :id")
+    suspend fun deleteAuditLogById(id: Long)
+
+    @Query("DELETE FROM audit_logs WHERE timestamp < :olderThanTimestamp")
+    suspend fun deleteAuditLogsOlderThan(olderThanTimestamp: Long)
 }
+

@@ -104,6 +104,18 @@ class PhotoViewModel(application: Application) : AndroidViewModel(application) {
             initialValue = emptyList()
         )
 
+    val allAuditLogs: StateFlow<List<com.example.data.AuditLogEntity>> = repository.allAuditLogs
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    private val _maintenanceResults = MutableStateFlow<Map<String, String>?>(null)
+    val maintenanceResults: StateFlow<Map<String, String>?> = _maintenanceResults.asStateFlow()
+
+    val requireSecondConfirmation = MutableStateFlow(false)
+
     // SAF Pending Photos
     private val _pendingPhotos = MutableStateFlow<List<PendingPhoto>>(emptyList())
     val pendingPhotos: StateFlow<List<PendingPhoto>> = _pendingPhotos.asStateFlow()
@@ -221,6 +233,60 @@ class PhotoViewModel(application: Application) : AndroidViewModel(application) {
                 _isProcessing.value = false
             }
         }
+    }
+
+    fun exportDatabaseToJSON(onResult: (String?) -> Unit) {
+        viewModelScope.launch {
+            try {
+                val json = repository.exportDatabaseJson()
+                onResult(json)
+            } catch (e: Exception) {
+                Log.e("PhotoViewModel", "Failed to export JSON: ${e.message}")
+                _statusMessage.value = "Export failed: ${e.message}"
+                onResult(null)
+            }
+        }
+    }
+
+    fun importDatabaseFromJSON(jsonString: String, onComplete: () -> Unit) {
+        viewModelScope.launch {
+            _isProcessing.value = true
+            _statusMessage.value = "Importing database JSON & running duplicate checks..."
+            try {
+                val stats = repository.importDatabaseJson(jsonString)
+                val importedPhotos = stats["imported_photos"] ?: 0
+                val skippedPhotos = stats["skipped_photos"] ?: 0
+                val importedLogs = stats["imported_logs"] ?: 0
+                _statusMessage.value = "Import successful! Imported $importedPhotos photos (skipped $skippedPhotos duplicates) and $importedLogs logs."
+            } catch (e: Exception) {
+                Log.e("PhotoViewModel", "Failed to import JSON: ${e.message}")
+                _statusMessage.value = "Import failed: ${e.message}"
+            } finally {
+                _isProcessing.value = false
+                onComplete()
+            }
+        }
+    }
+
+    fun triggerMaintenance() {
+        viewModelScope.launch {
+            _isProcessing.value = true
+            _statusMessage.value = "Running complete maintenance diagnostics and repairs..."
+            try {
+                val results = repository.runMaintenance()
+                _maintenanceResults.value = results
+                _statusMessage.value = "Maintenance completed successfully!"
+            } catch (e: Exception) {
+                Log.e("PhotoViewModel", "Maintenance failed", e)
+                _statusMessage.value = "Maintenance failed: ${e.message}"
+            } finally {
+                _isProcessing.value = false
+            }
+        }
+    }
+
+    fun clearMaintenanceResults() {
+        _maintenanceResults.value = null
     }
 
     private fun queryDisplayName(uri: Uri): String {
