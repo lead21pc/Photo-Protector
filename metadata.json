@@ -1,5 +1,5 @@
 {
-  "name": "Photo Protector",
+  "name": "Photo Guardian",
   "description": "A secure offline local vault to protect, duplicate, and validate integrity metadata for your private photos.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
