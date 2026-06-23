@@ -19,20 +19,47 @@ class PhotoRepository(private val context: Context) {
     private val photoDao = database.photoDao
 
     val allPhotos: Flow<List<PhotoEntity>> = photoDao.getAllPhotos()
+    val recycleBinPhotos: Flow<List<PhotoEntity>> = photoDao.getRecycleBinPhotos()
 
     suspend fun getPhotoById(id: Long): PhotoEntity? = withContext(Dispatchers.IO) {
         photoDao.getPhotoById(id)
     }
 
+    suspend fun recyclePhoto(photo: PhotoEntity) = withContext(Dispatchers.IO) {
+        val updatedPhoto = photo.copy(
+            isDeleted = true,
+            deletedTimestamp = System.currentTimeMillis()
+        )
+        photoDao.insertPhoto(updatedPhoto)
+    }
+
+    suspend fun restoreFromRecycleBin(photo: PhotoEntity) = withContext(Dispatchers.IO) {
+        val updatedPhoto = photo.copy(
+            isDeleted = false,
+            deletedTimestamp = 0L
+        )
+        photoDao.insertPhoto(updatedPhoto)
+    }
+
     suspend fun deletePhoto(photo: PhotoEntity) = withContext(Dispatchers.IO) {
-        // Delete the backup file
+        // Delete both backup files
         try {
-            val file = File(photo.backupUri)
-            if (file.exists()) {
-                file.delete()
+            val file1 = File(photo.backupUri)
+            if (file1.exists()) {
+                file1.delete()
             }
         } catch (e: Exception) {
-            Log.e("PhotoRepository", "Failed to delete backup file: ${e.message}")
+            Log.e("PhotoRepository", "Failed to delete backup1 file: ${e.message}")
+        }
+        try {
+            if (photo.backupUri2.isNotEmpty()) {
+                val file2 = File(photo.backupUri2)
+                if (file2.exists()) {
+                    file2.delete()
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("PhotoRepository", "Failed to delete backup2 file: ${e.message}")
         }
         // Delete from database
         photoDao.deletePhotoById(photo.id)
@@ -66,10 +93,11 @@ class PhotoRepository(private val context: Context) {
                 backupFolder.mkdirs()
             }
 
-            // Create a unique file name to avoid overwriting files with identical display names
+            // Create unique file names for redundant backups
             val fileExtension = getFileExtension(displayName)
-            val uniqueFileName = "protected_${UUID.randomUUID()}$fileExtension"
-            val backupFile = File(backupFolder, uniqueFileName)
+            val uuid = UUID.randomUUID()
+            val backupFile1 = File(backupFolder, "protected_${uuid}_b1$fileExtension")
+            val backupFile2 = File(backupFolder, "protected_${uuid}_b2$fileExtension")
 
             // 3. Open streams and copy while computing SHA-256 hash
             val digest = MessageDigest.getInstance("SHA-256")
@@ -80,7 +108,7 @@ class PhotoRepository(private val context: Context) {
                 return@withContext null
             }
 
-            backupFile.outputStream().use { outputStream ->
+            backupFile1.outputStream().use { outputStream ->
                 inputStream.use { input ->
                     val buffer = ByteArray(8192)
                     var bytesRead: Int
@@ -93,13 +121,25 @@ class PhotoRepository(private val context: Context) {
 
             val sha256Hash = bytesToHex(digest.digest())
 
+            // Create redundant backup copy
+            if (backupFile1.exists()) {
+                try {
+                    backupFile2.outputStream().use { out ->
+                        backupFile1.inputStream().use { inp ->
+                            inp.copyTo(out)
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.e("PhotoRepository", "Failed to create secondary backup copy: ${e.message}")
+                }
+            }
+
             // 4. Check if we already have a protected photo with this exact hash
             val existingPhoto = photoDao.getPhotoByHash(sha256Hash)
             if (existingPhoto != null) {
-                // If it already exists, we don't need the duplicate backup file, clean it up!
-                if (backupFile.exists()) {
-                    backupFile.delete()
-                }
+                // If it already exists, we don't need the duplicate backup files, clean them up!
+                if (backupFile1.exists()) backupFile1.delete()
+                if (backupFile2.exists()) backupFile2.delete()
                 // Return existing photo
                 return@withContext existingPhoto
             }
@@ -107,10 +147,13 @@ class PhotoRepository(private val context: Context) {
             // 5. Create and Save Entity
             val photoEntity = PhotoEntity(
                 originalUri = uri.toString(),
-                backupUri = backupFile.absolutePath,
+                backupUri = backupFile1.absolutePath,
+                backupUri2 = backupFile2.absolutePath,
                 displayName = displayName,
                 sha256 = sha256Hash,
-                createdTimestamp = System.currentTimeMillis()
+                createdTimestamp = System.currentTimeMillis(),
+                backup1Status = "HEALTHY",
+                backup2Status = "HEALTHY"
             )
 
             val insertedId = photoDao.insertPhoto(photoEntity)
@@ -160,14 +203,31 @@ class PhotoRepository(private val context: Context) {
         return String(hexChars)
     }
 
+    private fun calculateFileHash(file: File): String? {
+        if (!file.exists()) return null
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(8192)
+            var bytesRead: Int
+            file.inputStream().use { inp ->
+                while (inp.read(buffer).also { bytesRead = it } != -1) {
+                    digest.update(buffer, 0, bytesRead)
+                }
+            }
+            bytesToHex(digest.digest())
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     suspend fun verifyPhoto(photo: PhotoEntity): PhotoEntity = withContext(Dispatchers.IO) {
         val originalUri = Uri.parse(photo.originalUri)
-        var status = "HEALTHY"
+        var originalStatus = "HEALTHY"
         try {
             val contentResolver = context.contentResolver
             val inputStream = contentResolver.openInputStream(originalUri)
             if (inputStream == null) {
-                status = "MISSING"
+                originalStatus = "MISSING"
             } else {
                 val digest = MessageDigest.getInstance("SHA-256")
                 val buffer = ByteArray(8192)
@@ -178,7 +238,7 @@ class PhotoRepository(private val context: Context) {
                     }
                 }
                 val computedHash = bytesToHex(digest.digest())
-                status = if (computedHash == photo.sha256) {
+                originalStatus = if (computedHash == photo.sha256) {
                     "HEALTHY"
                 } else {
                     "MODIFIED"
@@ -186,10 +246,63 @@ class PhotoRepository(private val context: Context) {
             }
         } catch (e: Exception) {
             Log.e("PhotoRepository", "Failed to verify original photo ${photo.displayName}: ${e.message}")
-            status = "MISSING"
+            originalStatus = "MISSING"
         }
 
-        val updatedPhoto = photo.copy(status = status)
+        // 2. Verify Backup 1
+        val file1 = File(photo.backupUri)
+        val hash1 = calculateFileHash(file1)
+        var b1Status = when {
+            hash1 == null -> "MISSING"
+            hash1 == photo.sha256 -> "HEALTHY"
+            else -> "CORRUPTED"
+        }
+
+        // 3. Verify Backup 2
+        var backup2Path = photo.backupUri2
+        val file2 = if (backup2Path.isNotEmpty()) File(backup2Path) else null
+        val hash2 = file2?.let { calculateFileHash(it) }
+        var b2Status = when {
+            file2 == null || !file2.exists() -> "MISSING"
+            hash2 == photo.sha256 -> "HEALTHY"
+            else -> "CORRUPTED"
+        }
+
+        // 4. Auto-Heal backups using each other if appropriate
+        if (b1Status == "HEALTHY" && b2Status != "HEALTHY") {
+            try {
+                val targetFile2 = file2 ?: File(file1.parentFile, "protected_${UUID.randomUUID()}_b2${getFileExtension(photo.displayName)}")
+                targetFile2.outputStream().use { out ->
+                    file1.inputStream().use { inp ->
+                        inp.copyTo(out)
+                    }
+                }
+                b2Status = "HEALTHY"
+                backup2Path = targetFile2.absolutePath
+                Log.i("PhotoRepository", "Healed backup 2 for ${photo.displayName}")
+            } catch (e: Exception) {
+                Log.e("PhotoRepository", "Failed to heal backup 2: ${e.message}")
+            }
+        } else if (b2Status == "HEALTHY" && b1Status != "HEALTHY" && file2 != null) {
+            try {
+                file1.outputStream().use { out ->
+                    file2.inputStream().use { inp ->
+                        inp.copyTo(out)
+                    }
+                }
+                b1Status = "HEALTHY"
+                Log.i("PhotoRepository", "Healed backup 1 for ${photo.displayName}")
+            } catch (e: Exception) {
+                Log.e("PhotoRepository", "Failed to heal backup 1: ${e.message}")
+            }
+        }
+
+        val updatedPhoto = photo.copy(
+            status = originalStatus,
+            backup1Status = b1Status,
+            backup2Status = b2Status,
+            backupUri2 = backup2Path
+        )
         photoDao.insertPhoto(updatedPhoto)
         updatedPhoto
     }
@@ -205,9 +318,15 @@ class PhotoRepository(private val context: Context) {
     }
 
     suspend fun restorePhoto(photo: PhotoEntity): PhotoEntity = withContext(Dispatchers.IO) {
-        val backupFile = File(photo.backupUri)
-        if (!backupFile.exists()) {
-            throw Exception("Local backup copy is missing! Cannot restore.")
+        val backupFile1 = File(photo.backupUri)
+        val backupFile2 = if (photo.backupUri2.isNotEmpty()) File(photo.backupUri2) else null
+
+        val sourceFile = when {
+            backupFile1.exists() && calculateFileHash(backupFile1) == photo.sha256 -> backupFile1
+            backupFile2 != null && backupFile2.exists() && calculateFileHash(backupFile2) == photo.sha256 -> backupFile2
+            backupFile1.exists() -> backupFile1
+            backupFile2 != null && backupFile2.exists() -> backupFile2
+            else -> throw Exception("Both backup copies are missing or corrupt! Cannot restore.")
         }
 
         val contentResolver = context.contentResolver
@@ -232,7 +351,7 @@ class PhotoRepository(private val context: Context) {
 
         try {
             contentResolver.openOutputStream(insertedUri)?.use { outputStream ->
-                backupFile.inputStream().use { inputStream ->
+                sourceFile.inputStream().use { inputStream ->
                     inputStream.copyTo(outputStream)
                 }
             } ?: throw Exception("Failed to open output stream for MediaStore entry.")

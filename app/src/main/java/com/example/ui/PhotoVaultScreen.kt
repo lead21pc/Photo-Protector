@@ -57,6 +57,7 @@ fun PhotoVaultScreen(
 ) {
     val context = LocalContext.current
     val protectedPhotos by viewModel.protectedPhotos.collectAsStateWithLifecycle()
+    val recycleBinPhotos by viewModel.recycleBinPhotos.collectAsStateWithLifecycle()
     val pendingPhotos by viewModel.pendingPhotos.collectAsStateWithLifecycle()
     val isProcessing by viewModel.isProcessing.collectAsStateWithLifecycle()
     val selectedPhotoDetail by viewModel.selectedPhotoDetail.collectAsStateWithLifecycle()
@@ -66,6 +67,7 @@ fun PhotoVaultScreen(
 
     // State to toggle between List (High Density) and Grid view
     var isGridView by remember { mutableStateOf(false) }
+    var showRecycleBin by remember { mutableStateOf(false) }
 
     // Display status messages using snackbar
     LaunchedEffect(statusMessage) {
@@ -89,19 +91,32 @@ fun PhotoVaultScreen(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             TopAppBar(
+                navigationIcon = {
+                    if (showRecycleBin) {
+                        IconButton(
+                            onClick = { showRecycleBin = false },
+                            modifier = Modifier.testTag("recycle_bin_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ArrowBack,
+                                contentDescription = "Back to Gallery"
+                            )
+                        }
+                    }
+                },
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Shield,
-                            contentDescription = "Shield Logo",
-                            tint = MaterialTheme.colorScheme.primary,
+                            imageVector = if (showRecycleBin) Icons.Default.DeleteOutline else Icons.Default.Shield,
+                            contentDescription = if (showRecycleBin) "Shield Logo" else "Shield Logo",
+                            tint = if (showRecycleBin) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(24.dp)
                         )
                         Text(
-                            text = "Photo Protector",
+                            text = if (showRecycleBin) "Recycle Bin" else "Photo Protector",
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.titleMedium
                         )
@@ -112,59 +127,77 @@ fun PhotoVaultScreen(
                     titleContentColor = MaterialTheme.colorScheme.onSurface
                 ),
                 actions = {
-                    // Quick view toggle button
-                    IconButton(
-                        onClick = { isGridView = !isGridView },
-                        colors = IconButtonDefaults.iconButtonColors(
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    ) {
-                        Icon(
-                            imageVector = if (isGridView) Icons.Default.ViewList else Icons.Default.GridView,
-                            contentDescription = if (isGridView) "Switch to High-Density List" else "Switch to Grid Preview"
-                        )
-                    }
+                    if (!showRecycleBin) {
+                        // Quick view toggle button
+                        IconButton(
+                            onClick = { isGridView = !isGridView },
+                            colors = IconButtonDefaults.iconButtonColors(
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        ) {
+                            Icon(
+                                imageVector = if (isGridView) Icons.Default.ViewList else Icons.Default.GridView,
+                                contentDescription = if (isGridView) "Switch to High-Density List" else "Switch to Grid Preview"
+                            )
+                        }
 
-                    // Verification Integrity Button
-                    IconButton(
-                        onClick = { viewModel.runManualVerification() },
-                        colors = IconButtonDefaults.iconButtonColors(
-                            contentColor = MaterialTheme.colorScheme.primary
-                        ),
-                        modifier = Modifier.testTag("action_verify_button_top")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.FactCheck,
-                            contentDescription = "Verify All Integrity"
-                        )
-                    }
+                        // Open Recycle Bin
+                        IconButton(
+                            onClick = { showRecycleBin = true },
+                            colors = IconButtonDefaults.iconButtonColors(
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            modifier = Modifier.testTag("action_recycle_bin")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Open Recycle Bin"
+                            )
+                        }
 
-                    IconButton(
-                        onClick = { pickerLauncher.launch(arrayOf("image/*")) },
-                        colors = IconButtonDefaults.iconButtonColors(
-                            contentColor = MaterialTheme.colorScheme.primary
-                        ),
-                        modifier = Modifier.testTag("action_import_button_top")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AddPhotoAlternate,
-                            contentDescription = "Add Photos"
-                        )
+                        // Verification Integrity Button
+                        IconButton(
+                            onClick = { viewModel.runManualVerification() },
+                            colors = IconButtonDefaults.iconButtonColors(
+                                contentColor = MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier.testTag("action_verify_button_top")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FactCheck,
+                                contentDescription = "Verify All Integrity"
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { pickerLauncher.launch(arrayOf("image/*")) },
+                            colors = IconButtonDefaults.iconButtonColors(
+                                contentColor = MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier.testTag("action_import_button_top")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AddPhotoAlternate,
+                                contentDescription = "Add Photos"
+                            )
+                        }
                     }
                 }
             )
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { pickerLauncher.launch(arrayOf("image/*")) },
-                icon = { Icon(Icons.Default.AddPhotoAlternate, contentDescription = null) },
-                text = { Text("Pick Photos") },
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .testTag("fab_pick_photos")
-            )
+            if (!showRecycleBin) {
+                ExtendedFloatingActionButton(
+                    onClick = { pickerLauncher.launch(arrayOf("image/*")) },
+                    icon = { Icon(Icons.Default.AddPhotoAlternate, contentDescription = null) },
+                    text = { Text("Pick Photos") },
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .testTag("fab_pick_photos")
+                )
+            }
         }
     ) { paddingValues ->
         Column(
@@ -173,9 +206,14 @@ fun PhotoVaultScreen(
                 .padding(paddingValues)
                 .background(MaterialTheme.colorScheme.surface) // Primary surface from High Density style (#fef7ff)
         ) {
-            
-            // High Density horizontal tag chips row
-            Row(
+            if (showRecycleBin) {
+                RecycleBinView(
+                    recycleBinPhotos = recycleBinPhotos,
+                    viewModel = viewModel
+                )
+            } else {
+                // High Density horizontal tag chips row
+                Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
@@ -501,6 +539,7 @@ fun PhotoVaultScreen(
                     }
                 }
             }
+            }
         }
     }
 
@@ -510,7 +549,8 @@ fun PhotoVaultScreen(
             photo = photo,
             onClose = { viewModel.closePhotoDetail() },
             onUnprotect = { viewModel.deleteProtectedPhoto(photo) },
-            onRestore = { viewModel.restoreProtectedPhoto(photo) }
+            onRestore = { viewModel.restoreProtectedPhoto(photo) },
+            onVerify = { viewModel.verifySinglePhoto(photo) }
         )
     }
 }
@@ -815,7 +855,8 @@ fun PhotoDetailDialog(
     photo: PhotoEntity,
     onClose: () -> Unit,
     onUnprotect: () -> Unit,
-    onRestore: () -> Unit
+    onRestore: () -> Unit,
+    onVerify: () -> Unit
 ) {
     val context = LocalContext.current
     val formattedDate = remember(photo.createdTimestamp) {
@@ -939,11 +980,42 @@ fun PhotoDetailDialog(
                     )
                     DividerValue()
                     TextDetailItem(
-                        label = "App Backup Location",
+                        label = "App Backup Location 1",
                         value = photo.backupUri,
                         fontFamily = FontFamily.Monospace,
                         maxLines = 2
                     )
+                    DividerValue()
+                    TextDetailItem(
+                        label = "Backup Copy 1 Status",
+                        value = photo.backup1Status,
+                        color = when (photo.backup1Status) {
+                            "HEALTHY" -> androidx.compose.ui.graphics.Color(0xFF2E7D32)
+                            "CORRUPTED" -> androidx.compose.ui.graphics.Color(0xFFE65100)
+                            "MISSING" -> androidx.compose.ui.graphics.Color(0xFFC62828)
+                            else -> MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                    if (photo.backupUri2.isNotEmpty()) {
+                        DividerValue()
+                        TextDetailItem(
+                            label = "App Backup Location 2",
+                            value = photo.backupUri2,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 2
+                        )
+                        DividerValue()
+                        TextDetailItem(
+                            label = "Backup Copy 2 Status",
+                            value = photo.backup2Status,
+                            color = when (photo.backup2Status) {
+                                "HEALTHY" -> androidx.compose.ui.graphics.Color(0xFF2E7D32)
+                                "CORRUPTED" -> androidx.compose.ui.graphics.Color(0xFFE65100)
+                                "MISSING" -> androidx.compose.ui.graphics.Color(0xFFC62828)
+                                else -> MaterialTheme.colorScheme.onSurface
+                            }
+                        )
+                    }
                     if (formattedRestoreDate != null) {
                         DividerValue()
                         TextDetailItem(
@@ -1005,6 +1077,27 @@ fun PhotoDetailDialog(
                                 )
                                 Text("Restore Extra Copy to Gallery", fontSize = 13.sp)
                             }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onVerify,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .testTag("btn_verify_photo_backup"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VerifiedUser,
+                                contentDescription = "Verify Decoupling Integrity icon",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text("Verify & Heal Backup Copies", fontSize = 13.sp)
                         }
                     }
 
@@ -1140,6 +1233,192 @@ fun StatusBadge(status: String) {
                 color = textColor,
                 fontSize = 9.sp
             )
+        }
+    }
+}
+
+@Composable
+fun ColumnScope.RecycleBinView(
+    recycleBinPhotos: List<PhotoEntity>,
+    viewModel: PhotoViewModel
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Recycled Items (${recycleBinPhotos.size})",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+
+    Text(
+        text = "Items here show their deletion timestamp. You can restore them back to your vault or delete them permanently.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.outline,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+    )
+
+    if (recycleBinPhotos.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(24.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.size(80.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Empty Bin",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.size(40.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = "Recycle Bin is Empty",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "No soft-deleted protected photos found.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    } else {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .testTag("recycle_bin_photos_list"),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(recycleBinPhotos, key = { it.id }) { photo ->
+                RecycledPhotoListItem(
+                    photo = photo,
+                    onRestore = { viewModel.restoreFromRecycleBin(photo) },
+                    onDeletePermanently = { viewModel.permanentlyDeletePhoto(photo) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun RecycledPhotoListItem(
+    photo: PhotoEntity,
+    onRestore: () -> Unit,
+    onDeletePermanently: () -> Unit
+) {
+    val formattedDeletedDate = remember(photo.deletedTimestamp) {
+        val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+        sdf.format(Date(photo.deletedTimestamp))
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .testTag("recycled_photo_item_${photo.id}"),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+        ),
+        border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Left thumbnail
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    AsyncPhotoThumbnail(
+                        uriString = photo.backupUri,
+                        modifier = Modifier.fillMaxSize(),
+                        maxDimension = 150
+                    )
+                }
+
+                // Middle details
+                Column(
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = photo.displayName,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "DELETED: $formattedDeletedDate",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 10.sp
+                    )
+                }
+
+                // Right actions (Restore & Permanently Delete)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    IconButton(
+                        onClick = onRestore,
+                        modifier = Modifier.testTag("btn_restore_from_bin_${photo.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Restore,
+                            contentDescription = "Restore to Vault",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onDeletePermanently,
+                        modifier = Modifier.testTag("btn_delete_permanently_${photo.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Delete permanently",
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
         }
     }
 }

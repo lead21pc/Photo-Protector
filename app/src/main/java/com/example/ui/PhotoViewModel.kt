@@ -55,7 +55,32 @@ class PhotoViewModel(application: Application) : AndroidViewModel(application) {
             _statusMessage.value = "Running background verification check on all photos..."
             try {
                 repository.verifyAllPhotos()
+                // Update selected photo if it's currently open
+                _selectedPhotoDetail.value?.let { current ->
+                    val refreshed = repository.getPhotoById(current.id)
+                    if (refreshed != null) {
+                        _selectedPhotoDetail.value = refreshed
+                    }
+                }
                 _statusMessage.value = "Photo integrity periodic verification complete!"
+            } catch (e: Exception) {
+                _statusMessage.value = "Verification failed: ${e.message}"
+            } finally {
+                _isProcessing.value = false
+            }
+        }
+    }
+
+    fun verifySinglePhoto(photo: PhotoEntity) {
+        viewModelScope.launch {
+            _isProcessing.value = true
+            _statusMessage.value = "Verifying \"${photo.displayName}\" backups..."
+            try {
+                val verifiedPhoto = repository.verifyPhoto(photo)
+                if (_selectedPhotoDetail.value?.id == photo.id) {
+                    _selectedPhotoDetail.value = verifiedPhoto
+                }
+                _statusMessage.value = "\"${photo.displayName}\" verification complete!"
             } catch (e: Exception) {
                 _statusMessage.value = "Verification failed: ${e.message}"
             } finally {
@@ -66,6 +91,13 @@ class PhotoViewModel(application: Application) : AndroidViewModel(application) {
 
     // Room database flows
     val protectedPhotos: StateFlow<List<PhotoEntity>> = repository.allPhotos
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    val recycleBinPhotos: StateFlow<List<PhotoEntity>> = repository.recycleBinPhotos
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
@@ -152,9 +184,23 @@ class PhotoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteProtectedPhoto(photo: PhotoEntity) {
         viewModelScope.launch {
-            repository.deletePhoto(photo)
+            repository.recyclePhoto(photo)
             _selectedPhotoDetail.value = null
-            _statusMessage.value = "Removed \"${photo.displayName}\" from secure backup"
+            _statusMessage.value = "Moved \"${photo.displayName}\" to Recycle Bin"
+        }
+    }
+
+    fun restoreFromRecycleBin(photo: PhotoEntity) {
+        viewModelScope.launch {
+            repository.restoreFromRecycleBin(photo)
+            _statusMessage.value = "Restored \"${photo.displayName}\" to protected vault"
+        }
+    }
+
+    fun permanentlyDeletePhoto(photo: PhotoEntity) {
+        viewModelScope.launch {
+            repository.deletePhoto(photo)
+            _statusMessage.value = "\"${photo.displayName}\" permanently deleted"
         }
     }
 
