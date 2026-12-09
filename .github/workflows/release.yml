@@ -35,31 +35,112 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Build & verify before release
+      - name: Verify signing secrets for tagged release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          HAS_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PASS: ${{ secrets.RELEASE_STORE_PASSWORD != '' }}
+          HAS_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS != '' }}
+          HAS_KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD != '' }}
+        run: |
+          if [ "$HAS_KEYSTORE" != "true" ] || [ "$HAS_STORE_PASS" != "true" ] || [ "$HAS_KEY_ALIAS" != "true" ] || [ "$HAS_KEY_PASS" != "true" ]; then
+            echo "::error::Missing one or more required signing secrets (RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD). Refusing to publish an unsigned tag release."
+            exit 1
+          fi
+
+      - name: Decode release keystore
+        id: signing
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          HAS_STORE_PASS: ${{ secrets.RELEASE_STORE_PASSWORD != '' }}
+          HAS_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS != '' }}
+          HAS_KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD != '' }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ "$HAS_STORE_PASS" = "true" ] && [ "$HAS_KEY_ALIAS" = "true" ] && [ "$HAS_KEY_PASS" = "true" ]; then
+            KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_FILE"
+            test -s "$KEYSTORE_FILE"
+            echo "keystore_path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build, test, lint, and assemble release APK
+        env:
+          RELEASE_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: ./gradlew clean :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --no-daemon
 
-      - name: Package release artifact checksum
+      - name: Clean up temporary keystore
+        if: always() && steps.signing.outputs.keystore_path != ''
+        run: rm -f "${{ steps.signing.outputs.keystore_path }}"
+
+      - name: Enforce offline & minimal-permission release manifest gate
         run: |
-          APK_PATH="app/build/outputs/apk/release/app-release-unsigned.apk"
-          if [ ! -f "$APK_PATH" ]; then
+          MANIFEST="app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml"
+          test -f "$MANIFEST"
+          FORBIDDEN='android.permission.INTERNET|READ_MEDIA_IMAGES|READ_MEDIA_VIDEO|READ_MEDIA_VISUAL_USER_SELECTED|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE'
+          if grep -E "$FORBIDDEN" "$MANIFEST"; then
+            echo "::error::Forbidden permission detected in $MANIFEST"
+            exit 1
+          fi
+
+      - name: Verify APK signature & compute SHA-256
+        id: pkg
+        run: |
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
             APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          else
+            APK_PATH="app/build/outputs/apk/release/app-release-unsigned.apk"
           fi
           test -f "$APK_PATH"
-          cp "$APK_PATH" protected-photos-release-unsigned.apk
-          sha256sum protected-photos-release-unsigned.apk > protected-photos-release-unsigned.apk.sha256
+
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            APKSIGNER="$(ls -1 "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)"
+            test -x "$APKSIGNER"
+            "$APKSIGNER" verify --print-certs "$APK_PATH"
+          fi
+
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            LABEL="${GITHUB_REF_NAME}"
+          else
+            LABEL="preview"
+          fi
+
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            OUT_APK="protected-photos-${LABEL}.apk"
+          else
+            OUT_APK="protected-photos-${LABEL}-unsigned.apk"
+          fi
+
+          cp "$APK_PATH" "$OUT_APK"
+          sha256sum "$OUT_APK" > "${OUT_APK}.sha256"
+          echo "apk_file=$OUT_APK" >> "$GITHUB_OUTPUT"
+          echo "sha_file=${OUT_APK}.sha256" >> "$GITHUB_OUTPUT"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v7
         with:
           name: protected-photos-release
           path: |
-            protected-photos-release-unsigned.apk
-            protected-photos-release-unsigned.apk.sha256
+            ${{ steps.pkg.outputs.apk_file }}
+            ${{ steps.pkg.outputs.sha_file }}
 
-      - name: Attach APK to GitHub Release on tag
+      - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
+          name: Protected Photos ${{ github.ref_name }}
+          generate_release_notes: true
+          body: |
+            ### Requirements & Important Notes
+            - Requires **Android 10 (API 29)** or newer.
+            - **100% offline:** zero `INTERNET` permission and zero broad gallery permissions (`READ_MEDIA_*`).
+            - Vault copies are stored in app-private storage without additional encryption beyond the Android sandbox. **Uninstalling the app or clearing app data permanently deletes all backups.**
+            - Verify the downloaded APK against `${{ steps.pkg.outputs.sha_file }}` before installing.
           files: |
-            protected-photos-release-unsigned.apk
-            protected-photos-release-unsigned.apk.sha256
+            ${{ steps.pkg.outputs.apk_file }}
+            ${{ steps.pkg.outputs.sha_file }}
