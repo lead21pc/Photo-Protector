@@ -1,59 +1,75 @@
 # Protected Photos
 
-Ứng dụng Android cá nhân, **100% offline**, giúp tạo bản sao riêng cho ảnh quan trọng trong bộ nhớ ứng dụng và khôi phục lại thư viện ảnh khi ảnh gốc không còn truy cập được.
+A personal, **100% offline** Android utility that keeps private backup copies of selected photos inside app-private storage and restores them to your device gallery when originals are lost or inaccessible.
 
 ---
 
-## Cấu trúc repository
+## Key Features
 
-- **Thư mục gốc (`:app`)**: phiên bản remake mới nhất (`io.github.lead21pc.photoprotector`, Kotlin + Jetpack Compose, tiếng Việt).
-- **`legacy/`**: lưu trữ lịch sử để đối chiếu, không tham gia vào build hiện tại:
-  - [`legacy/photo-guardian/`](legacy/photo-guardian/): bản mẫu AI Studio gốc (`com.photoguardian.app`).
-  - [`legacy/planning-docs/`](legacy/planning-docs/): tài liệu kế hoạch và milestone ban đầu.
-
----
-
-## Tính năng và cơ chế hoạt động
-
-1. **Chọn ảnh qua bộ chọn hệ thống (`OpenDocument`)**
-   - Không yêu cầu quyền đọc toàn bộ thư viện ảnh (`READ_MEDIA_IMAGES`) và không có quyền `INTERNET`.
-   - Chọn ảnh chỉ đọc tên hiển thị; chưa sao chép dữ liệu cho tới khi người dùng bấm **Bảo vệ**.
-2. **Bảo vệ an toàn (`ProtectPhotoWorker`)**
-   - Đọc luồng nguồn đúng 1 lượt vào tệp tạm `.part`, vừa sao chép vừa tính SHA-256 và nhận diện định dạng ảnh qua magic bytes.
-   - Gọi `fsync` lên tệp tạm, đọc lại kiểm tra khớp SHA-256, rồi đổi tên nguyên tử sang `copy-<uuid>.vault` kèm tệp siêu dữ liệu `copy-<uuid>.meta.json`.
-   - Quá trình đọc từ nguồn bên ngoài chạy **ngoài khoá đồng thời** để nguồn chậm không treo thao tác xem kho.
-   - Ảnh gốc luôn được giữ nguyên, không bao giờ bị sửa hay xoá.
-3. **Chống mất kho khi hỏng hoặc mất cơ sở dữ liệu**
-   - `SafeOpenHelperFactory` chặn hành vi xoá im lặng mặc định của Room khi SQLite phát hiện hỏng DB: sao lưu tệp lỗi sang `.corrupt-*`, rồi tự dựng lại chỉ mục từ các tệp `.vault` và `.meta.json`.
-   - Cơ chế dọn dẹp (`cleanupTempFilesOnly`) **chỉ xoá tệp tạm `.part` / `.meta.part`**, tuyệt đối không xoá `.vault` hay `.meta.json`.
-4. **Kiểm tra tách biệt bản sao kho và ảnh gốc**
-   - Khi mở ứng dụng hoặc xoay màn hình chỉ kiểm tra nhanh thuộc tính tệp (`O(1)`), không tự động băm lại toàn bộ kho.
-   - Nút **Kiểm tra toàn vẹn** thực hiện xác minh SHA-256 toàn bộ kho kèm thanh tiến độ từng ảnh.
-   - Kiểm tra ảnh gốc (`OriginalChecker`) có giới hạn thời gian 5 giây; khi ảnh gốc bị xoá hoặc bị thu hồi quyền đọc, ứng dụng báo trung thực **"Không truy cập được ảnh gốc"** kèm nút **Khôi phục**.
-5. **Khôi phục đã xác minh (`RestorePhotoWorker`)**
-   - Xác minh SHA-256 của bản sao `.vault` trước khi xuất.
-   - Tạo mục mới trong `Pictures/ProtectedPhotos` qua `MediaStore` ở trạng thái ẩn (`IS_PENDING = 1`), ghi dữ liệu, **đọc lại xác minh khớp SHA-256 khi vẫn đang `IS_PENDING = 1`**, rồi mới công bố ra thư viện (`IS_PENDING = 0`).
-   - Giữ nguyên bản sao `.vault` trong kho và giữ nguyên đường dẫn `originalUri` cũ.
+1. **System Document Picker Selection (`OpenMultipleDocuments`)**
+   - Requires **no** `INTERNET` permission and **no** broad library permissions (`READ_MEDIA_IMAGES`, `READ_EXTERNAL_STORAGE`).
+   - Selecting one or more photos reads display names only; nothing is copied until you tap **Protect**.
+2. **Atomic Protect Pipeline (`ProtectPhotoWorker`)**
+   - Streams each source once into a staging `.part` file while computing SHA-256 and detecting image MIME type from magic bytes.
+   - Calls `fsync` on the staging descriptor, re-verifies SHA-256, then atomically renames the backup to `copy-<uuid>.vault` alongside a `copy-<uuid>.meta.json` sidecar.
+   - External provider I/O runs **outside the vault mutex** so slow providers do not block vault browsing or quick checks.
+   - Original photos are never modified or deleted.
+3. **Database Corruption Protection & Self-Recovery**
+   - `SafeOpenHelperFactory` overrides SQLite's default silent-delete corruption handler: corrupted database files are preserved as `.corrupt-*`, and the Room index is automatically rebuilt from `.vault` files and `.meta.json` sidecars.
+   - Temporary cleanup (`cleanupTempFilesOnly`) **only** removes orphaned `.part` / `.meta.part` files and never deletes `.vault` or `.meta.json` backups.
+4. **Independent Vault & Original Status Checks**
+   - Opening the app or rotating the screen runs an `O(1)` file attribute check without re-hashing the entire vault.
+   - Tapping **Verify integrity** runs on-demand full SHA-256 verification across all backups with live progress.
+   - Original readability checks (`OriginalChecker`) enforce a bounded 5-second timeout; without library-wide permissions, missing or revoked originals are honestly reported as **Original inaccessible**.
+5. **Verified Gallery Restore (`RestorePhotoWorker`)**
+   - Deep-verifies the `.vault` backup's SHA-256 before writing anything externally.
+   - Inserts a new `MediaStore` item under `Pictures/ProtectedPhotos` with `IS_PENDING = 1`, streams the bytes, **re-reads and verifies destination SHA-256 while still pending**, and only then sets `IS_PENDING = 0`.
+   - Preserves both the vault backup and the original provenance URI.
+6. **Explicit Vault Deletion**
+   - Users can delete individual vault copies after a confirmation dialog without touching any original photo on the device.
 
 ---
 
-## Giới hạn lưu trữ
+## Storage Boundaries (Important)
 
-- Không đồng bộ đám mây, không tài khoản, không theo dõi, không gửi dữ liệu ra ngoài thiết bị.
-- Các bản sao được lưu trong sandbox riêng của ứng dụng (`files/protected_vault/`) không mã hoá thêm.
-- **Gỡ cài đặt hoặc xoá dữ liệu ứng dụng sẽ làm mất toàn bộ bản sao và cơ sở dữ liệu.** Đây không phải giải pháp sao lưu chống mất máy hay hỏng phần cứng.
+- **100% offline:** no network permissions, no cloud sync, no user accounts, no analytics or telemetry.
+- **Sandbox storage:** vault copies reside in app-private storage (`files/protected_vault/`) without additional encryption beyond the Android app sandbox.
+- **Not a device-loss backup:** uninstalling the app or clearing app data permanently deletes all private vault copies and metadata. Keep independent backups for irreplaceable photos.
 
 ---
 
-## Yêu cầu môi trường & Lệnh build / test
+## Repository Layout
 
-- **JDK**: Java 21 (`JAVA_HOME`)
-- **Android SDK**: `compileSdk = 37` (`android-37.0`), `targetSdk = 36`, `minSdk = 29` (Android 10+)
-- **Toolchain**: Gradle `9.6.1`, AGP `9.5.3` (built-in Kotlin `2.2.10`), KSP `2.3.15`, Room `2.8.5`, WorkManager `2.12.0`, Compose BOM `2026.09.00`, Robolectric `4.18.1`
+- **Root (`:app`)**: current Kotlin + Jetpack Compose implementation (`io.github.lead21pc.photoprotector`).
+- [`legacy/`](legacy/README.md): read-only historical archive (`legacy/photo-guardian/` and `legacy/planning-docs/`), excluded from builds.
 
-Chạy từ thư mục gốc repository:
+---
 
-```powershell
-$env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-21.0.11.10-hotspot'
-.\gradlew.bat clean :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --no-daemon
+## Requirements & Building Locally
+
+- **JDK:** Java 21 (`JAVA_HOME`)
+- **Android SDK:** `compileSdk = 37` (`android-37.0`), `targetSdk = 36`, `minSdk = 29` (Android 10+)
+- **Toolchain:** Gradle `9.6.1`, AGP `9.5.3` (built-in Kotlin `2.2.10`), KSP `2.3.15`, Room `2.8.5`, WorkManager `2.12.0`, Compose BOM `2026.09.00`, Robolectric `4.18.1`
+
+Create an ignored `local.properties` pointing to your Android SDK (`sdk.dir=...`), then run from the repository root:
+
+**Linux / macOS:**
+```bash
+./gradlew clean :app:assembleDebug :app:assembleRelease :app:testDebugUnitTest :app:lintDebug --no-daemon
 ```
+
+**Windows (PowerShell):**
+```powershell
+.\gradlew.bat clean :app:assembleDebug :app:assembleRelease :app:testDebugUnitTest :app:lintDebug --no-daemon
+```
+
+---
+
+## Contributing & Security
+
+- Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+- Report potential data-loss or security issues privately per [SECURITY.md](SECURITY.md).
+
+## License
+
+Licensed under the [GNU General Public License v3.0](LICENSE).

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security & Data-Loss Advisories
+    url: https://github.com/lead21pc/Photo-Protector/security/advisories/new
+    about: Please report security or data-loss vulnerabilities privately here.

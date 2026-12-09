@@ -1,0 +1,23 @@
+name: Feature Request
+description: Propose a focused improvement within the offline single-user scope.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Out-of-scope features (will be closed):** cloud sync, user accounts, login, telemetry/analytics, ads, AI features, `INTERNET` permission, or `READ_MEDIA_IMAGES` / broad storage permissions.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem to solve
+      description: Describe the reliability, restore, or usability issue you ran into.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Minimal proposed solution
+      description: How should this work while keeping the app offline and simple?
+    validations:
+      required: true

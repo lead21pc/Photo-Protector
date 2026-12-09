@@ -1,0 +1,51 @@
+name: Bug Report
+description: Report a crash, incorrect status, or data-handling issue.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue. Please use disposable test photos only when reproducing bugs.
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug
+      description: Clear summary of what went wrong.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Exact actions taken in the app.
+      placeholder: |
+        1. Tap Choose photos and select ...
+        2. Tap Protect
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected vs. actual behavior
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Device & Android version
+      placeholder: "e.g., Pixel 8, Android 15 (API 35)"
+    validations:
+      required: true
+  - type: dropdown
+    id: vault_state
+    attributes:
+      label: Vault copy status shown in the app
+      options:
+        - Vault copy OK / SHA-256 verified
+        - Vault copy damaged
+        - Vault copy missing
+        - Not sure / App crashed before checking
+    validations:
+      required: true
