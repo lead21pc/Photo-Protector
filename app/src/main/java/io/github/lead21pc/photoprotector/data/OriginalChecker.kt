@@ -94,7 +94,8 @@ class OriginalChecker(
 
     companion object {
         const val DEFAULT_TIMEOUT_MS = 5_000L
-        private val DEFAULT_EXECUTOR: ExecutorService = Executors.newCachedThreadPool { runnable ->
+        private const val IO_POOL_SIZE = 4
+        private val DEFAULT_EXECUTOR: ExecutorService = Executors.newFixedThreadPool(IO_POOL_SIZE) { runnable ->
             Thread(runnable, "OriginalChecker-IO").apply { isDaemon = true }
         }
     }

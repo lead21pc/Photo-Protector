@@ -1,4 +1,98 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Protected Photos</string>
+
+    <string name="action_verify_integrity">Verify integrity</string>
+    <string name="action_verifying">Verifying…</string>
+    <string name="action_choose_photos">Choose photos</string>
+    <string name="action_protect">Protect</string>
+    <string name="action_protect_count">Protect (%1$d)</string>
+    <string name="action_recheck_originals">Check originals</string>
+    <string name="action_rechecking">Checking…</string>
+    <string name="action_details">Details</string>
+    <string name="action_restore">Restore</string>
+    <string name="action_restoring">Restoring…</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_close">Close</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_acknowledge">Got it</string>
+
+    <string name="selected_single">Selected: %1$s</string>
+    <string name="selected_multiple">Selected %1$d photos (%2$s…)</string>
+    <string name="protect_hint">Creates private copies inside the app without modifying or deleting originals.</string>
+    <string name="protect_reading_selection">Reading selected photos…</string>
+    <string name="protect_preparing">Preparing protection…</string>
+    <string name="protect_batch_progress">Protecting %1$d of %2$d…</string>
+    <string name="protect_succeeded_single">Photo protected. Original left unchanged.</string>
+    <string name="protect_succeeded_already">This photo already has a valid vault copy. No duplicate created.</string>
+    <string name="protect_succeeded_batch">Protected %1$d new photo(s); %2$d already in vault.</string>
+    <string name="protect_partial_failure">Finished: %1$d protected, %2$d already in vault, %3$d failed.</string>
+    <string name="protect_unconfirmed">Protection ended without a confirmed backup. Check the vault list.</string>
+    <string name="protect_cancelled">Protection was cancelled.</string>
+    <string name="protect_work_missing">Protection task could not be found. Check the vault list.</string>
+
+    <string name="error_picker_unavailable">Cannot open the system photo picker on this device.</string>
+    <string name="error_selection_security">Read permission was denied or revoked. Please pick the photo from local storage again.</string>
+    <string name="error_selection_io">Could not read the selected photo or vault storage. Please try again.</string>
+    <string name="error_selection_unsupported">Selected source is not supported.</string>
+    <string name="error_selection_generic">Could not prepare photo protection. Please try again.</string>
+    <string name="error_worker_access_denied">Read permission was denied or revoked. Select the photo again.</string>
+    <string name="error_worker_file_unavailable">Could not open the selected photo.</string>
+    <string name="error_worker_empty_source">Selected file is empty (0 bytes).</string>
+    <string name="error_worker_integrity">Could not verify backup integrity. Existing copies (if any) were preserved.</string>
+    <string name="error_worker_database">Could not save backup metadata to the database. Please try again.</string>
+    <string name="error_worker_io">File I/O error. Check free storage and try again.</string>
+    <string name="error_worker_generic">Protection failed. Please try again.</string>
+
+    <string name="vault_section_title">Vault copies (%1$d)</string>
+    <string name="vault_empty_title">No protected photos yet</string>
+    <string name="vault_empty_subtitle">Choose one or more photos, then tap Protect to keep private copies in app storage.</string>
+    <string name="storage_boundary_note">Note: Backups are stored offline inside this app\'s private storage. Uninstalling the app or clearing app data permanently deletes them.</string>
+    <string name="recovery_banner_message">Automatically recovered %1$d backup(s) from the vault after a database error.</string>
+    <string name="inaccessible_warning_banner">%1$d original photo(s) could not be accessed (deleted, moved, or permission revoked). You can restore from the vault copies below.</string>
+
+    <string name="deep_verify_progress">Verifying SHA-256: %1$d / %2$d…</string>
+    <string name="deep_verify_all_ok">Verified SHA-256 for all %1$d backup(s): all intact.</string>
+    <string name="deep_verify_issues">SHA-256 verification found %1$d backup(s) with issues.</string>
+    <string name="deep_verify_failed">Could not complete SHA-256 verification. Please try again.</string>
+
+    <string name="vault_status_verified">SHA-256 verified</string>
+    <string name="vault_status_corrupt">Vault copy damaged</string>
+    <string name="vault_status_missing">Vault copy missing</string>
+    <string name="vault_status_unavailable">Vault copy unavailable</string>
+    <string name="vault_status_ok">Vault copy intact</string>
+    <string name="vault_status_changed">File changed — verify SHA-256</string>
+
+    <string name="original_status_unchecked">Checking original…</string>
+    <string name="original_status_available">Original available</string>
+    <string name="original_status_inaccessible">Original inaccessible</string>
+
+    <string name="restore_succeeded">Restored photo to Pictures/ProtectedPhotos and verified integrity.</string>
+    <string name="restore_failed_vault_invalid">Vault copy is missing or fails SHA-256 verification; refusing to restore corrupt data.</string>
+    <string name="restore_failed_verify">Restored output failed SHA-256 verification and was discarded before publishing.</string>
+    <string name="restore_failed_access_denied">System denied permission to write to the gallery.</string>
+    <string name="restore_failed_not_found">Photo record was not found in the database.</string>
+    <string name="restore_failed_generic">Restore failed. Check free storage and try again.</string>
+    <string name="restore_cancelled">Restore was cancelled.</string>
+    <string name="restore_unknown">Restore outcome is unknown. Check your gallery.</string>
+    <string name="restore_start_failed">Could not start restore. Please try again.</string>
+    <string name="restore_track_failed">Could not track restore progress.</string>
+
+    <string name="delete_confirm_title">Delete vault copy?</string>
+    <string name="delete_confirm_body">Delete the private backup of \"%1$s\"? Your original photo (if it still exists) will not be modified. This cannot be undone.</string>
+    <string name="delete_succeeded">Vault copy deleted. Any remaining original photo was not modified.</string>
+    <string name="delete_failed">Could not delete the vault copy. Please try again.</string>
+
+    <string name="details_title">Backup details</string>
+    <string name="details_file_name">File name</string>
+    <string name="details_mime_type">MIME type</string>
+    <string name="details_size">Size</string>
+    <string name="details_protected_at">Protected at</string>
+    <string name="details_last_verified">Last verified</string>
+    <string name="details_sha256">SHA-256</string>
+    <string name="details_original_source">Original URI</string>
+    <string name="details_original_recovered">Unavailable (recovered from vault)</string>
+    <string name="details_last_restored">Last restored</string>
+    <string name="details_restored_uri">Restored URI</string>
+    <string name="date_unknown">Unknown</string>
 </resources>

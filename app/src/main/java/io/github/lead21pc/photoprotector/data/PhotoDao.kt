@@ -37,4 +37,7 @@ interface PhotoDao {
 
     @Query("UPDATE protected_photos SET lastRestoredUri = :restoredUri, lastRestoredAt = :restoredAt WHERE id = :id")
     suspend fun recordRestore(id: Long, restoredUri: String, restoredAt: Long)
+
+    @Query("DELETE FROM protected_photos WHERE id = :id")
+    suspend fun deleteById(id: Long): Int
 }

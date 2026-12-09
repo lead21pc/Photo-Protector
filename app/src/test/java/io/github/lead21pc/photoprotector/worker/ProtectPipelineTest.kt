@@ -201,6 +201,40 @@ class ProtectPipelineTest {
         assertEquals("IO_ERROR", (finalResult as ListenableWorker.Result.Failure).outputData.getString(ProtectPhotoWorker.KEY_ERROR_CODE))
     }
 
+    @Test
+    fun deleteProtectedPhotoRemovesFilesAndDbRowAndIsNotResurrectedByMaintenance() = runTest {
+        val bytes1 = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2, 3)
+        val bytes2 = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 4, 5, 6)
+
+        val p1 = coordinator.protectFromSource(
+            operationId = UUID.randomUUID(),
+            originalUri = "content://test/p1",
+            displayName = "p1.jpg",
+            resolverMimeType = "image/jpeg"
+        ) { ByteArrayInputStream(bytes1) }
+
+        val p2 = coordinator.protectFromSource(
+            operationId = UUID.randomUUID(),
+            originalUri = "content://test/p2",
+            displayName = "p2.png",
+            resolverMimeType = "image/png"
+        ) { ByteArrayInputStream(bytes2) }
+
+        val entity1 = db.photoDao().findById(p1.photoId)!!
+        val entity2 = db.photoDao().findById(p2.photoId)!!
+
+        assertTrue(coordinator.deleteProtectedPhoto(p1.photoId))
+        assertTrue(db.photoDao().findById(p1.photoId) == null)
+        assertTrue(!storage.resolveVaultFile(entity1.vaultFileName)!!.exists())
+        assertTrue(!File(vaultDir, storage.sidecarFileNameFor(entity1.vaultFileName)).exists())
+
+        // Startup maintenance must keep p2 and must NOT resurrect p1.
+        val summary = coordinator.startupMaintenance()
+        assertEquals(0, summary.recoveredCount)
+        assertEquals(1, db.photoDao().getAll().size)
+        assertTrue(storage.resolveVaultFile(entity2.vaultFileName)!!.exists())
+    }
+
     class FakeSourceProvider : ContentProvider() {
         override fun onCreate(): Boolean = true
 

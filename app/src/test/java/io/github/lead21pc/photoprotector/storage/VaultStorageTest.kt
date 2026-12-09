@@ -242,4 +242,49 @@ class VaultStorageTest {
         assertEquals(VaultStorage.QuickCheckStatus.MISSING, storage.quickCheck(name, staged.sizeBytes, 0L))
         assertEquals(VaultStorage.VaultIntegrity.MISSING, storage.deepVerify(name, staged.sha256))
     }
+
+    @Test
+    fun deleteVaultEntryRemovesVaultAndSidecarWithoutAffectingOtherEntries() = runTest {
+        val (storage, vaultDir) = createStorage()
+        val opKeep = UUID.randomUUID()
+        val opDelete = UUID.randomUUID()
+        val bytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2, 3)
+
+        val s1 = storage.stageCopy(opKeep) { ByteArrayInputStream(bytes) }
+        val keepName = storage.vaultFileNameFor(opKeep)
+        val keepFile = storage.commitStaged(
+            s1,
+            VaultSidecar(
+                vaultFileName = keepName,
+                displayName = "keep.jpg",
+                mimeType = "image/jpeg",
+                sha256 = s1.sha256,
+                sizeBytes = s1.sizeBytes,
+                originalUri = "content://test/keep",
+                createdAt = 1000L
+            )
+        )
+
+        val s2 = storage.stageCopy(opDelete) { ByteArrayInputStream(bytes) }
+        val deleteName = storage.vaultFileNameFor(opDelete)
+        val deleteFile = storage.commitStaged(
+            s2,
+            VaultSidecar(
+                vaultFileName = deleteName,
+                displayName = "delete.jpg",
+                mimeType = "image/jpeg",
+                sha256 = s2.sha256,
+                sizeBytes = s2.sizeBytes,
+                originalUri = "content://test/delete",
+                createdAt = 2000L
+            )
+        )
+
+        assertTrue(storage.deleteVaultEntry(deleteName))
+        assertTrue(!deleteFile.exists())
+        assertTrue(!File(vaultDir, storage.sidecarFileNameFor(deleteName)).exists())
+        assertTrue(keepFile.exists())
+        assertTrue(File(vaultDir, storage.sidecarFileNameFor(keepName)).exists())
+        assertTrue(!storage.deleteVaultEntry("../$keepName"))
+    }
 }

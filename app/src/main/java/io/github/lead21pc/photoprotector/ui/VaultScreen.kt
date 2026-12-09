@@ -51,12 +51,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.lead21pc.photoprotector.R
 import io.github.lead21pc.photoprotector.data.OriginalChecker
 import io.github.lead21pc.photoprotector.data.ProtectedPhotoEntity
 import io.github.lead21pc.photoprotector.storage.VaultStorage
@@ -73,28 +75,35 @@ fun VaultScreen(
     val protection by viewModel.protection.collectAsStateWithLifecycle()
     val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
     var detailEntity by remember { mutableStateOf<ProtectedPhotoEntity?>(null) }
+    var deleteCandidate by remember { mutableStateOf<ProtectedPhotoEntity?>(null) }
 
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         viewModel.onForeground()
     }
 
     val pickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        viewModel.onPhotoPicked(uri)
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.onPhotosPicked(uris)
+        }
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Protected Photos") },
+                title = { Text(stringResource(R.string.app_name)) },
                 actions = {
                     val verifying = vaultState.deepVerifyProgress != null
                     TextButton(
                         enabled = vaultState.items.isNotEmpty() && !verifying,
                         onClick = viewModel::runDeepVerifyAll
                     ) {
-                        Text(if (verifying) "Đang xác minh…" else "Kiểm tra toàn vẹn")
+                        Text(
+                            stringResource(
+                                if (verifying) R.string.action_verifying else R.string.action_verify_integrity
+                            )
+                        )
                     }
                 }
             )
@@ -110,7 +119,7 @@ fun VaultScreen(
             item(key = "protect_card") {
                 ProtectActionCard(
                     protection = protection,
-                    onChoosePhoto = {
+                    onChoosePhotos = {
                         try {
                             pickerLauncher.launch(arrayOf("image/*"))
                         } catch (_: ActivityNotFoundException) {
@@ -119,7 +128,7 @@ fun VaultScreen(
                             viewModel.onPickerUnavailable()
                         }
                     },
-                    onProtect = viewModel::protectSelectedPhoto
+                    onProtect = viewModel::protectSelectedPhotos
                 )
             }
 
@@ -132,23 +141,23 @@ fun VaultScreen(
                     ) {
                         Column(Modifier.fillMaxWidth().padding(12.dp)) {
                             Text(
-                                text = "Đã tự động phục hồi ${vaultState.recoveryBannerCount} bản sao từ thư mục kho sau sự cố cơ sở dữ liệu.",
+                                text = stringResource(R.string.recovery_banner_message, vaultState.recoveryBannerCount),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium
                             )
                             TextButton(onClick = viewModel::dismissRecoveryBanner) {
-                                Text("Đã hiểu")
+                                Text(stringResource(R.string.action_acknowledge))
                             }
                         }
                     }
                 }
             }
 
-            vaultState.noticeMessage?.let { msg ->
+            vaultState.notice?.let { notice ->
                 item(key = "notice_banner") {
                     Card(
                         colors = CardDefaults.cardColors(
-                            containerColor = if (vaultState.noticeIsError) {
+                            containerColor = if (notice.isError) {
                                 MaterialTheme.colorScheme.errorContainer
                             } else {
                                 MaterialTheme.colorScheme.primaryContainer
@@ -161,12 +170,12 @@ fun VaultScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = msg,
+                                text = notice.text.asString(),
                                 modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.bodyMedium
                             )
                             TextButton(onClick = viewModel::dismissNotice) {
-                                Text("Đóng")
+                                Text(stringResource(R.string.action_close))
                             }
                         }
                     }
@@ -182,7 +191,7 @@ fun VaultScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Đang kiểm tra SHA-256: $done / $total ảnh…",
+                            text = stringResource(R.string.deep_verify_progress, done, total),
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -210,7 +219,7 @@ fun VaultScreen(
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                text = "Có $inaccessibleCount ảnh gốc không truy cập được (có thể đã bị xoá hoặc thu hồi quyền). Bạn có thể bấm Khôi phục từ bản sao trong kho.",
+                                text = stringResource(R.string.inaccessible_warning_banner, inaccessibleCount),
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -225,14 +234,22 @@ fun VaultScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Ảnh trong kho (${vaultState.items.size})",
+                        text = stringResource(R.string.vault_section_title, vaultState.items.size),
                         style = MaterialTheme.typography.titleMedium
                     )
                     TextButton(
                         enabled = vaultState.items.isNotEmpty() && !vaultState.isCheckingOriginals,
                         onClick = viewModel::recheckOriginals
                     ) {
-                        Text(if (vaultState.isCheckingOriginals) "Đang kiểm tra…" else "Kiểm tra ảnh gốc")
+                        Text(
+                            stringResource(
+                                if (vaultState.isCheckingOriginals) {
+                                    R.string.action_rechecking
+                                } else {
+                                    R.string.action_recheck_originals
+                                }
+                            )
+                        )
                     }
                 }
             }
@@ -242,12 +259,12 @@ fun VaultScreen(
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(20.dp)) {
                             Text(
-                                text = "Chưa có ảnh nào trong kho",
+                                text = stringResource(R.string.vault_empty_title),
                                 style = MaterialTheme.typography.titleSmall
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "Chọn một ảnh rồi bấm Bảo vệ để tạo bản sao riêng an toàn trong máy.",
+                                text = stringResource(R.string.vault_empty_subtitle),
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -259,14 +276,15 @@ fun VaultScreen(
                         item = item,
                         thumbnailLoader = thumbnailLoader,
                         onRestore = { viewModel.restorePhoto(item.entity.id) },
-                        onShowDetails = { detailEntity = item.entity }
+                        onShowDetails = { detailEntity = item.entity },
+                        onRequestDelete = { deleteCandidate = item.entity }
                     )
                 }
             }
 
             item(key = "storage_boundary_note") {
                 Text(
-                    text = "Lưu ý: Bản sao được lưu riêng trong ứng dụng (100% offline). Gỡ ứng dụng hoặc xoá dữ liệu ứng dụng sẽ làm mất các bản sao này.",
+                    text = stringResource(R.string.storage_boundary_note),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -277,12 +295,35 @@ fun VaultScreen(
     detailEntity?.let { entity ->
         PhotoDetailsDialog(entity = entity, onDismiss = { detailEntity = null })
     }
+
+    deleteCandidate?.let { entity ->
+        AlertDialog(
+            onDismissRequest = { deleteCandidate = null },
+            title = { Text(stringResource(R.string.delete_confirm_title)) },
+            text = { Text(stringResource(R.string.delete_confirm_body, entity.displayName)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deletePhoto(entity.id)
+                        deleteCandidate = null
+                    }
+                ) {
+                    Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteCandidate = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
 }
 
 @Composable
 private fun ProtectActionCard(
     protection: ProtectUiState,
-    onChoosePhoto: () -> Unit,
+    onChoosePhotos: () -> Unit,
     onProtect: () -> Unit
 ) {
     ElevatedCard(Modifier.fillMaxWidth()) {
@@ -290,21 +331,36 @@ private fun ProtectActionCard(
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(
                     enabled = !protection.isBusy,
-                    onClick = onChoosePhoto
+                    onClick = onChoosePhotos
                 ) {
-                    Text("Chọn ảnh")
+                    Text(stringResource(R.string.action_choose_photos))
                 }
                 Button(
                     enabled = protection.canProtect,
                     onClick = onProtect
                 ) {
-                    Text("Bảo vệ")
+                    Text(
+                        if (protection.selectedPhotos.size > 1) {
+                            stringResource(R.string.action_protect_count, protection.selectedPhotos.size)
+                        } else {
+                            stringResource(R.string.action_protect)
+                        }
+                    )
                 }
             }
-            protection.displayName?.let { name ->
+            if (protection.selectedPhotos.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
+                val summary = if (protection.selectedPhotos.size == 1) {
+                    stringResource(R.string.selected_single, protection.selectedPhotos.first().displayName)
+                } else {
+                    stringResource(
+                        R.string.selected_multiple,
+                        protection.selectedPhotos.size,
+                        protection.selectedPhotos.first().displayName
+                    )
+                }
                 Text(
-                    text = "Đã chọn: $name",
+                    text = summary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyMedium,
@@ -313,18 +369,25 @@ private fun ProtectActionCard(
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Tạo bản sao riêng trong máy, không sửa hay xoá ảnh gốc.",
+                text = stringResource(R.string.protect_hint),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             if (protection.isBusy) {
                 Spacer(Modifier.height(8.dp))
-                LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (protection.phase == ProtectPhase.RUNNING && protection.totalCount > 1) {
+                    LinearProgressIndicator(
+                        progress = { protection.completedCount.toFloat() / protection.totalCount.coerceAtLeast(1) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
             }
             protection.message?.let { message ->
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = message,
+                    text = message.asString(),
                     style = MaterialTheme.typography.bodySmall,
                     color = if (protection.phase == ProtectPhase.FAILED) {
                         MaterialTheme.colorScheme.error
@@ -342,7 +405,8 @@ private fun VaultPhotoCard(
     item: VaultItemUi,
     thumbnailLoader: ThumbnailLoader,
     onRestore: () -> Unit,
-    onShowDetails: () -> Unit
+    onShowDetails: () -> Unit,
+    onRequestDelete: () -> Unit
 ) {
     val context = LocalContext.current
     val entity = item.entity
@@ -356,23 +420,23 @@ private fun VaultPhotoCard(
             item.quickStatus == VaultStorage.QuickCheckStatus.CHANGED
     }
 
-    val (vaultLabel, vaultIsError) = when (item.deepIntegrity) {
-        VaultStorage.VaultIntegrity.VERIFIED -> "Đã xác minh SHA-256" to false
-        VaultStorage.VaultIntegrity.CORRUPT -> "Bản sao bị hỏng" to true
-        VaultStorage.VaultIntegrity.MISSING -> "Thiếu bản sao trong kho" to true
-        VaultStorage.VaultIntegrity.UNAVAILABLE -> "Không đọc được bản sao" to true
+    val (vaultLabelRes, vaultIsError) = when (item.deepIntegrity) {
+        VaultStorage.VaultIntegrity.VERIFIED -> R.string.vault_status_verified to false
+        VaultStorage.VaultIntegrity.CORRUPT -> R.string.vault_status_corrupt to true
+        VaultStorage.VaultIntegrity.MISSING -> R.string.vault_status_missing to true
+        VaultStorage.VaultIntegrity.UNAVAILABLE -> R.string.vault_status_unavailable to true
         null -> when (item.quickStatus) {
-            VaultStorage.QuickCheckStatus.OK -> "Bản sao an toàn" to false
-            VaultStorage.QuickCheckStatus.CHANGED -> "Tệp thay đổi — cần kiểm tra SHA-256" to true
-            VaultStorage.QuickCheckStatus.MISSING -> "Thiếu bản sao trong kho" to true
-            VaultStorage.QuickCheckStatus.UNAVAILABLE -> "Không đọc được bản sao" to true
+            VaultStorage.QuickCheckStatus.OK -> R.string.vault_status_ok to false
+            VaultStorage.QuickCheckStatus.CHANGED -> R.string.vault_status_changed to true
+            VaultStorage.QuickCheckStatus.MISSING -> R.string.vault_status_missing to true
+            VaultStorage.QuickCheckStatus.UNAVAILABLE -> R.string.vault_status_unavailable to true
         }
     }
 
-    val (originalLabel, originalIsWarning) = when (item.originalStatus) {
-        OriginalChecker.OriginalStatus.UNCHECKED -> "Đang kiểm tra ảnh gốc…" to false
-        OriginalChecker.OriginalStatus.AVAILABLE -> "Ảnh gốc sẵn sàng" to false
-        OriginalChecker.OriginalStatus.INACCESSIBLE -> "Không truy cập được ảnh gốc" to true
+    val (originalLabelRes, originalIsWarning) = when (item.originalStatus) {
+        OriginalChecker.OriginalStatus.UNCHECKED -> R.string.original_status_unchecked to false
+        OriginalChecker.OriginalStatus.AVAILABLE -> R.string.original_status_available to false
+        OriginalChecker.OriginalStatus.INACCESSIBLE -> R.string.original_status_inaccessible to true
     }
 
     ElevatedCard(Modifier.fillMaxWidth()) {
@@ -417,13 +481,13 @@ private fun VaultPhotoCard(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = vaultLabel,
+                        text = stringResource(vaultLabelRes),
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
                         color = if (vaultIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = originalLabel,
+                        text = stringResource(originalLabelRes),
                         style = MaterialTheme.typography.bodySmall,
                         color = if (originalIsWarning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -436,8 +500,14 @@ private fun VaultPhotoCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                TextButton(
+                    enabled = !item.isRestoring,
+                    onClick = onRequestDelete
+                ) {
+                    Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
+                }
                 TextButton(onClick = onShowDetails) {
-                    Text("Chi tiết")
+                    Text(stringResource(R.string.action_details))
                 }
                 val canRestore = vaultHealthy && !item.isRestoring
                 if (item.originalStatus == OriginalChecker.OriginalStatus.INACCESSIBLE) {
@@ -459,9 +529,9 @@ private fun RestoreButtonLabel(isRestoring: Boolean) {
     if (isRestoring) {
         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
         Spacer(Modifier.width(6.dp))
-        Text("Đang khôi phục…")
+        Text(stringResource(R.string.action_restoring))
     } else {
-        Text("Khôi phục")
+        Text(stringResource(R.string.action_restore))
     }
 }
 
@@ -471,29 +541,33 @@ private fun PhotoDetailsDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val unknownDate = stringResource(R.string.date_unknown)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Chi tiết bản sao") },
+        title = { Text(stringResource(R.string.details_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                DetailRow("Tên tệp", entity.displayName)
-                DetailRow("Định dạng", entity.mimeType)
-                DetailRow("Dung lượng", Formatter.formatFileSize(context, entity.sizeBytes))
-                DetailRow("Ngày bảo vệ", formatDateTime(entity.createdAt))
-                DetailRow("Xác minh gần nhất", formatDateTime(entity.lastVerifiedAt))
-                DetailRow("SHA-256", entity.sha256)
-                DetailRow("Nguồn gốc", entity.originalUri.ifBlank { "Không có (phục hồi từ kho)" })
+                DetailRow(stringResource(R.string.details_file_name), entity.displayName)
+                DetailRow(stringResource(R.string.details_mime_type), entity.mimeType)
+                DetailRow(stringResource(R.string.details_size), Formatter.formatFileSize(context, entity.sizeBytes))
+                DetailRow(stringResource(R.string.details_protected_at), formatDateTime(entity.createdAt, unknownDate))
+                DetailRow(stringResource(R.string.details_last_verified), formatDateTime(entity.lastVerifiedAt, unknownDate))
+                DetailRow(stringResource(R.string.details_sha256), entity.sha256)
+                DetailRow(
+                    stringResource(R.string.details_original_source),
+                    entity.originalUri.ifBlank { stringResource(R.string.details_original_recovered) }
+                )
                 entity.lastRestoredAt?.let { restoredAt ->
-                    DetailRow("Khôi phục gần nhất", formatDateTime(restoredAt))
+                    DetailRow(stringResource(R.string.details_last_restored), formatDateTime(restoredAt, unknownDate))
                 }
                 entity.lastRestoredUri?.let { restoredUri ->
-                    DetailRow("URI đã khôi phục", restoredUri)
+                    DetailRow(stringResource(R.string.details_restored_uri), restoredUri)
                 }
             }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("Đóng")
+                Text(stringResource(R.string.action_close))
             }
         }
     )
@@ -514,7 +588,7 @@ private fun DetailRow(label: String, value: String) {
     }
 }
 
-private fun formatDateTime(epochMs: Long): String {
-    if (epochMs <= 0L) return "Chưa rõ"
-    return SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(epochMs))
+private fun formatDateTime(epochMs: Long, fallback: String = "Unknown"): String {
+    if (epochMs <= 0L) return fallback
+    return SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(epochMs))
 }

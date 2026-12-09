@@ -64,6 +64,6 @@ data class VaultSidecar(
         }
 
         fun sanitizeDisplayName(raw: String?): String =
-            raw?.take(256)?.filterNot { it.isISOControl() }?.trim()?.takeIf { it.isNotEmpty() } ?: "Ảnh"
+            raw?.take(256)?.filterNot { it.isISOControl() }?.trim()?.takeIf { it.isNotEmpty() } ?: "Photo"
     }
 }

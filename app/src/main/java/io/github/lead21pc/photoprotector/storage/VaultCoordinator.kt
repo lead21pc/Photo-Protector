@@ -226,4 +226,12 @@ class VaultCoordinator(
         }
         return result
     }
+
+    suspend fun deleteProtectedPhoto(photoId: Long): Boolean = mutex.withLock {
+        val entity = dao.findById(photoId) ?: return@withLock false
+        withContext(NonCancellable) {
+            storage.deleteVaultEntry(entity.vaultFileName)
+            dao.deleteById(photoId) > 0
+        }
+    }
 }

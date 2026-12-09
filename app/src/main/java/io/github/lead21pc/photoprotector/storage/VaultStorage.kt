@@ -241,6 +241,23 @@ class VaultStorage(
     }
 
     /**
+     * Explicitly removes a vault copy and its sidecar metadata upon user request.
+     * Caller MUST hold the coordinator mutex.
+     */
+    fun deleteVaultEntry(vaultFileName: String): Boolean {
+        val vaultFile = resolveVaultFile(vaultFileName) ?: return false
+        val sidecarFile = File(directory, sidecarFileNameFor(vaultFile.name))
+        val sidecarDeleted = Files.deleteIfExists(sidecarFile.toPath())
+        val vaultDeleted = Files.deleteIfExists(vaultFile.toPath())
+        if (sidecarDeleted || vaultDeleted) {
+            if (directory.exists()) {
+                syncDirectory(directory)
+            }
+        }
+        return vaultDeleted || !vaultFile.exists()
+    }
+
+    /**
      * Deletes ONLY unreferenced `.part` / `.meta.part` staging files.
      * NEVER deletes `.vault` or `.meta.json` files regardless of DB state.
      */

@@ -8,6 +8,7 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.work.WorkInfo
+import io.github.lead21pc.photoprotector.R
 import io.github.lead21pc.photoprotector.data.OriginalChecker
 import io.github.lead21pc.photoprotector.data.PhotoRepository
 import io.github.lead21pc.photoprotector.data.ProtectedPhotoEntity
@@ -17,6 +18,7 @@ import io.github.lead21pc.photoprotector.worker.ProtectPhotoWorker
 import io.github.lead21pc.photoprotector.worker.RestorePhotoWorker
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,27 +36,31 @@ enum class ProtectPhase {
     READING_SELECTION,
     READY,
     SUBMITTING,
-    QUEUED,
-    COPYING,
+    RUNNING,
     SUCCEEDED,
     FAILED
 }
 
+data class SelectedPhoto(
+    val uri: String,
+    val displayName: String
+)
+
 data class ProtectUiState(
-    val selectedUri: String? = null,
-    val displayName: String? = null,
+    val selectedPhotos: List<SelectedPhoto> = emptyList(),
+    val completedCount: Int = 0,
+    val totalCount: Int = 0,
     val phase: ProtectPhase = ProtectPhase.IDLE,
-    val message: String? = null
+    val message: UiText? = null
 ) {
     val isBusy: Boolean
         get() = phase in setOf(
             ProtectPhase.READING_SELECTION,
             ProtectPhase.SUBMITTING,
-            ProtectPhase.QUEUED,
-            ProtectPhase.COPYING
+            ProtectPhase.RUNNING
         )
     val canProtect: Boolean
-        get() = selectedUri != null && !isBusy && phase != ProtectPhase.SUCCEEDED
+        get() = selectedPhotos.isNotEmpty() && !isBusy && phase != ProtectPhase.SUCCEEDED
 }
 
 data class VaultItemUi(
@@ -65,13 +71,31 @@ data class VaultItemUi(
     val isRestoring: Boolean = false
 )
 
+data class NoticeMessage(
+    val text: UiText,
+    val isError: Boolean
+)
+
 data class VaultListUiState(
     val items: List<VaultItemUi> = emptyList(),
     val isCheckingOriginals: Boolean = false,
     val deepVerifyProgress: Pair<Int, Int>? = null,
-    val noticeMessage: String? = null,
-    val noticeIsError: Boolean = false,
+    val notice: NoticeMessage? = null,
     val recoveryBannerCount: Int = 0
+)
+
+private data class StatusMaps(
+    val quick: Map<Long, VaultStorage.QuickCheckStatus>,
+    val deep: Map<Long, VaultStorage.VaultIntegrity>,
+    val original: Map<Long, OriginalChecker.OriginalStatus>,
+    val restoring: Set<Long>
+)
+
+private data class UiMeta(
+    val checkingOriginals: Boolean,
+    val deepVerifyProgress: Pair<Int, Int>?,
+    val notice: NoticeMessage?,
+    val recoveryBannerCount: Int
 )
 
 class VaultViewModel(
@@ -81,13 +105,7 @@ class VaultViewModel(
     private val onDismissRecovery: () -> Unit = {}
 ) : ViewModel() {
 
-    private val _protection = MutableStateFlow(
-        ProtectUiState(
-            selectedUri = savedState[KEY_SELECTED_URI],
-            displayName = savedState[KEY_SELECTED_NAME],
-            phase = if (savedState.get<String>(KEY_SELECTED_URI) == null) ProtectPhase.IDLE else ProtectPhase.READY
-        )
-    )
+    private val _protection = MutableStateFlow(restoreInitialProtectState(savedState))
     val protection: StateFlow<ProtectUiState> = _protection.asStateFlow()
 
     private val quickChecks = MutableStateFlow<Map<Long, VaultStorage.QuickCheckStatus>>(emptyMap())
@@ -96,57 +114,57 @@ class VaultViewModel(
     private val restoringPhotoIds = MutableStateFlow<Set<Long>>(emptySet())
     private val isCheckingOriginals = MutableStateFlow(false)
     private val deepVerifyProgress = MutableStateFlow<Pair<Int, Int>?>(null)
-    private val noticeState = MutableStateFlow<Pair<String, Boolean>?>(null)
+    private val noticeState = MutableStateFlow<NoticeMessage?>(null)
 
     private var latestEntities: List<ProtectedPhotoEntity> = emptyList()
     private var lastOriginalCheckAtMs: Long = 0L
     private var originalCheckJob: Job? = null
     private var deepVerifyJob: Job? = null
+    private var activeBatchJob: Job? = null
 
-    val vaultState: StateFlow<VaultListUiState> = combine(
-        repository.observeAll(),
+    private val statusMapsFlow = combine(
         quickChecks,
         deepIntegrities,
         originalStatuses,
-        restoringPhotoIds,
+        restoringPhotoIds
+    ) { quick, deep, original, restoring ->
+        StatusMaps(quick, deep, original, restoring)
+    }
+
+    private val uiMetaFlow = combine(
         isCheckingOriginals,
         deepVerifyProgress,
         noticeState,
         recoverySummaryFlow
-    ) { values ->
-        @Suppress("UNCHECKED_CAST")
-        val photos = values[0] as List<ProtectedPhotoEntity>
-        @Suppress("UNCHECKED_CAST")
-        val quick = values[1] as Map<Long, VaultStorage.QuickCheckStatus>
-        @Suppress("UNCHECKED_CAST")
-        val deep = values[2] as Map<Long, VaultStorage.VaultIntegrity>
-        @Suppress("UNCHECKED_CAST")
-        val originals = values[3] as Map<Long, OriginalChecker.OriginalStatus>
-        @Suppress("UNCHECKED_CAST")
-        val restoring = values[4] as Set<Long>
-        val checkingOrig = values[5] as Boolean
-        @Suppress("UNCHECKED_CAST")
-        val verifyProg = values[6] as Pair<Int, Int>?
-        @Suppress("UNCHECKED_CAST")
-        val notice = values[7] as Pair<String, Boolean>?
-        val recovery = values[8] as VaultCoordinator.RecoverySummary?
+    ) { checkingOriginals, verifyProg, notice, recovery ->
+        UiMeta(
+            checkingOriginals = checkingOriginals,
+            deepVerifyProgress = verifyProg,
+            notice = notice,
+            recoveryBannerCount = recovery?.recoveredCount ?: 0
+        )
+    }
 
+    val vaultState: StateFlow<VaultListUiState> = combine(
+        repository.observeAll(),
+        statusMapsFlow,
+        uiMetaFlow
+    ) { photos, statuses, meta ->
         val items = photos.map { entity ->
             VaultItemUi(
                 entity = entity,
-                quickStatus = quick[entity.id] ?: repository.quickCheck(entity),
-                deepIntegrity = deep[entity.id],
-                originalStatus = originals[entity.id] ?: OriginalChecker.OriginalStatus.UNCHECKED,
-                isRestoring = entity.id in restoring
+                quickStatus = statuses.quick[entity.id] ?: repository.quickCheck(entity),
+                deepIntegrity = statuses.deep[entity.id],
+                originalStatus = statuses.original[entity.id] ?: OriginalChecker.OriginalStatus.UNCHECKED,
+                isRestoring = entity.id in statuses.restoring
             )
         }
         VaultListUiState(
             items = items,
-            isCheckingOriginals = checkingOrig,
-            deepVerifyProgress = verifyProg,
-            noticeMessage = notice?.first,
-            noticeIsError = notice?.second ?: false,
-            recoveryBannerCount = recovery?.recoveredCount ?: 0
+            isCheckingOriginals = meta.checkingOriginals,
+            deepVerifyProgress = meta.deepVerifyProgress,
+            notice = meta.notice,
+            recoveryBannerCount = meta.recoveryBannerCount
         )
     }.stateIn(
         scope = viewModelScope,
@@ -171,9 +189,10 @@ class VaultViewModel(
                 }
         }
 
-        val pendingProtectWorkId = savedState.get<String>(KEY_PROTECT_WORK_ID)
-        if (pendingProtectWorkId != null) {
-            observeProtectWork(UUID.fromString(pendingProtectWorkId))
+        val pendingWorkIds = savedState.get<ArrayList<String>>(KEY_PROTECT_WORK_IDS).orEmpty()
+            .mapNotNull { raw -> runCatching { UUID.fromString(raw) }.getOrNull() }
+        if (pendingWorkIds.isNotEmpty()) {
+            observeProtectBatch(pendingWorkIds)
         }
 
         val savedRestoreEntries = savedState.get<ArrayList<String>>(KEY_RESTORE_WORKS).orEmpty()
@@ -192,7 +211,6 @@ class VaultViewModel(
         if (current.isEmpty()) return
         refreshQuickChecks(current)
         val now = System.currentTimeMillis()
-        // Do not re-run checks immediately on configuration change / screen rotation.
         if (now - lastOriginalCheckAtMs > FOREGROUND_COOLDOWN_MS) {
             launchOriginalChecks(current)
         }
@@ -221,15 +239,15 @@ class VaultViewModel(
                     }
                 }
                 val invalid = deepIntegrities.value.values.count { it != VaultStorage.VaultIntegrity.VERIFIED }
-                if (invalid == 0) {
-                    noticeState.value = "Đã xác minh SHA-256 cho toàn bộ ${current.size} bản sao: tất cả nguyên vẹn." to false
+                noticeState.value = if (invalid == 0) {
+                    NoticeMessage(UiText.StringResource(R.string.deep_verify_all_ok, current.size), isError = false)
                 } else {
-                    noticeState.value = "Phát hiện $invalid bản sao có vấn đề khi xác minh SHA-256." to true
+                    NoticeMessage(UiText.StringResource(R.string.deep_verify_issues, invalid), isError = true)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                noticeState.value = "Không thể hoàn tất kiểm tra SHA-256. Vui lòng thử lại." to true
+                noticeState.value = NoticeMessage(UiText.StringResource(R.string.deep_verify_failed), isError = true)
             } finally {
                 deepVerifyProgress.value = null
             }
@@ -237,45 +255,70 @@ class VaultViewModel(
     }
 
     fun onPhotoPicked(uri: Uri?) {
-        if (uri == null || _protection.value.isBusy) return
-        savedState[KEY_SELECTED_URI] = null
-        savedState[KEY_SELECTED_NAME] = null
-        _protection.value = ProtectUiState(phase = ProtectPhase.READING_SELECTION, message = "Đang đọc thông tin ảnh…")
+        if (uri == null) return
+        onPhotosPicked(listOf(uri))
+    }
+
+    fun onPhotosPicked(uris: List<Uri>) {
+        val distinctUris = uris.distinctBy { it.toString() }
+        if (distinctUris.isEmpty() || _protection.value.isBusy) return
+
+        savedState[KEY_SELECTED_URIS] = ArrayList<String>()
+        savedState[KEY_SELECTED_NAMES] = ArrayList<String>()
+        _protection.value = ProtectUiState(
+            phase = ProtectPhase.READING_SELECTION,
+            message = UiText.StringResource(R.string.protect_reading_selection)
+        )
+
         viewModelScope.launch {
             try {
-                val name = repository.readDisplayName(uri)
-                savedState[KEY_SELECTED_URI] = uri.toString()
-                savedState[KEY_SELECTED_NAME] = name
-                _protection.value = ProtectUiState(uri.toString(), name, ProtectPhase.READY)
+                val selections = distinctUris.map { uri ->
+                    SelectedPhoto(uri = uri.toString(), displayName = repository.readDisplayName(uri))
+                }
+                savedState[KEY_SELECTED_URIS] = ArrayList(selections.map { it.uri })
+                savedState[KEY_SELECTED_NAMES] = ArrayList(selections.map { it.displayName })
+                _protection.value = ProtectUiState(
+                    selectedPhotos = selections,
+                    totalCount = selections.size,
+                    phase = ProtectPhase.READY
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                failProtect(selectionErrorMessage(failure))
+                failProtect(selectionErrorText(failure))
             }
         }
     }
 
     fun onPickerUnavailable() {
         if (!_protection.value.isBusy) {
-            failProtect("Không mở được bộ chọn ảnh trên thiết bị này.")
+            failProtect(UiText.StringResource(R.string.error_picker_unavailable))
         }
     }
 
-    fun protectSelectedPhoto() {
+    fun protectSelectedPhotos() {
         val current = _protection.value
         if (!current.canProtect) return
-        val uriString = current.selectedUri ?: return
+        val targets = current.selectedPhotos
 
-        _protection.value = current.copy(phase = ProtectPhase.SUBMITTING, message = "Đang chuẩn bị bảo vệ…")
+        _protection.value = current.copy(
+            completedCount = 0,
+            totalCount = targets.size,
+            phase = ProtectPhase.SUBMITTING,
+            message = UiText.StringResource(R.string.protect_preparing)
+        )
+
         viewModelScope.launch {
             try {
-                val workId = repository.enqueueProtect(Uri.parse(uriString))
-                savedState[KEY_PROTECT_WORK_ID] = workId.toString()
-                observeProtectWork(workId)
+                val workIds = targets.map { item ->
+                    repository.enqueueProtect(Uri.parse(item.uri))
+                }.distinct()
+                savedState[KEY_PROTECT_WORK_IDS] = ArrayList(workIds.map { it.toString() })
+                observeProtectBatch(workIds)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                failProtect(selectionErrorMessage(failure))
+                failProtect(selectionErrorText(failure))
             }
         }
     }
@@ -292,7 +335,28 @@ class VaultViewModel(
                 throw cancelled
             } catch (_: Exception) {
                 restoringPhotoIds.value = restoringPhotoIds.value - photoId
-                noticeState.value = "Không thể bắt đầu khôi phục ảnh. Vui lòng thử lại." to true
+                noticeState.value = NoticeMessage(UiText.StringResource(R.string.restore_start_failed), isError = true)
+            }
+        }
+    }
+
+    fun deletePhoto(photoId: Long) {
+        if (photoId in restoringPhotoIds.value) return
+        viewModelScope.launch {
+            try {
+                val deleted = repository.deletePhoto(photoId)
+                if (deleted) {
+                    quickChecks.value = quickChecks.value - photoId
+                    deepIntegrities.value = deepIntegrities.value - photoId
+                    originalStatuses.value = originalStatuses.value - photoId
+                    noticeState.value = NoticeMessage(UiText.StringResource(R.string.delete_succeeded), isError = false)
+                } else {
+                    noticeState.value = NoticeMessage(UiText.StringResource(R.string.delete_failed), isError = true)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                noticeState.value = NoticeMessage(UiText.StringResource(R.string.delete_failed), isError = true)
             }
         }
     }
@@ -321,64 +385,135 @@ class VaultViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                // Individual item errors already map to INACCESSIBLE.
+                // Individual failures map to INACCESSIBLE.
             } finally {
                 isCheckingOriginals.value = false
             }
         }
     }
 
-    private fun observeProtectWork(workId: UUID) {
-        viewModelScope.launch {
-            try {
-                repository.observeWork(workId).first { info ->
-                    when (info?.state) {
-                        WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> {
-                            _protection.value = _protection.value.copy(
-                                phase = ProtectPhase.QUEUED,
-                                message = "Đang chờ sao chép vào kho…"
-                            )
-                        }
-                        WorkInfo.State.RUNNING -> {
-                            _protection.value = _protection.value.copy(
-                                phase = ProtectPhase.COPYING,
-                                message = "Đang sao chép và xác minh SHA-256…"
-                            )
-                        }
-                        WorkInfo.State.SUCCEEDED -> {
-                            savedState[KEY_PROTECT_WORK_ID] = null
-                            val photoId = info.outputData.getLong(ProtectPhotoWorker.KEY_PHOTO_ID, 0L)
-                            val alreadyProtected = info.outputData.getBoolean(ProtectPhotoWorker.KEY_ALREADY_PROTECTED, false)
-                            if (photoId <= 0L) {
-                                failProtect("Quá trình bảo vệ kết thúc nhưng chưa xác nhận được bản sao. Hãy kiểm tra danh sách.")
-                            } else {
+    private fun observeProtectBatch(workIds: List<UUID>) {
+        activeBatchJob?.cancel()
+        val total = workIds.size
+        _protection.value = _protection.value.copy(
+            completedCount = 0,
+            totalCount = total,
+            phase = ProtectPhase.RUNNING,
+            message = UiText.StringResource(R.string.protect_batch_progress, 0, total)
+        )
+
+        activeBatchJob = viewModelScope.launch {
+            val outcomes = ConcurrentHashMap<UUID, WorkInfo?>()
+            val watchers = workIds.map { workId ->
+                launch {
+                    repository.observeWork(workId).first { info ->
+                        val finished = info == null || info.state.isFinished
+                        if (finished) {
+                            outcomes[workId] = info
+                            val done = outcomes.size
+                            if (done < total) {
                                 _protection.value = _protection.value.copy(
-                                    phase = ProtectPhase.SUCCEEDED,
-                                    message = if (alreadyProtected) {
-                                        "Ảnh này đã có bản sao hợp lệ trong kho. Không tạo thêm bản trùng."
-                                    } else {
-                                        "Đã bảo vệ ảnh thành công. Ảnh gốc được giữ nguyên."
-                                    }
+                                    completedCount = done,
+                                    totalCount = total,
+                                    phase = ProtectPhase.RUNNING,
+                                    message = UiText.StringResource(R.string.protect_batch_progress, done, total)
                                 )
                             }
                         }
-                        WorkInfo.State.FAILED -> {
-                            val code = info.outputData.getString(ProtectPhotoWorker.KEY_ERROR_CODE)
-                            failProtect(protectWorkerErrorMessage(code))
-                        }
-                        WorkInfo.State.CANCELLED -> {
-                            failProtect("Thao tác bảo vệ đã bị huỷ.")
-                        }
-                        null -> {
-                            failProtect("Không tìm thấy tác vụ bảo vệ. Vui lòng kiểm tra lại danh sách.")
-                        }
+                        finished
                     }
-                    info == null || info.state.isFinished
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                failProtect(selectionErrorMessage(failure))
+            }
+            watchers.forEach { it.join() }
+
+            savedState[KEY_PROTECT_WORK_IDS] = ArrayList<String>()
+            summarizeProtectBatch(workIds, outcomes)
+        }
+    }
+
+    private fun summarizeProtectBatch(workIds: List<UUID>, outcomes: Map<UUID, WorkInfo?>) {
+        if (workIds.size == 1) {
+            val info = outcomes[workIds.single()]
+            when (info?.state) {
+                WorkInfo.State.SUCCEEDED -> {
+                    val photoId = info.outputData.getLong(ProtectPhotoWorker.KEY_PHOTO_ID, 0L)
+                    val already = info.outputData.getBoolean(ProtectPhotoWorker.KEY_ALREADY_PROTECTED, false)
+                    if (photoId <= 0L) {
+                        failProtect(UiText.StringResource(R.string.protect_unconfirmed))
+                    } else {
+                        val msg = if (already) {
+                            UiText.StringResource(R.string.protect_succeeded_already)
+                        } else {
+                            UiText.StringResource(R.string.protect_succeeded_single)
+                        }
+                        _protection.value = _protection.value.copy(
+                            completedCount = 1,
+                            totalCount = 1,
+                            phase = ProtectPhase.SUCCEEDED,
+                            message = msg
+                        )
+                    }
+                }
+                WorkInfo.State.FAILED -> failProtect(
+                    protectWorkerErrorText(info.outputData.getString(ProtectPhotoWorker.KEY_ERROR_CODE))
+                )
+                WorkInfo.State.CANCELLED -> failProtect(UiText.StringResource(R.string.protect_cancelled))
+                null -> failProtect(UiText.StringResource(R.string.protect_work_missing))
+                else -> failProtect(UiText.StringResource(R.string.error_worker_generic))
+            }
+            return
+        }
+
+        var newlyProtected = 0
+        var alreadyProtected = 0
+        var failed = 0
+        var lastErrorCode: String? = null
+
+        for (id in workIds) {
+            val info = outcomes[id]
+            when (info?.state) {
+                WorkInfo.State.SUCCEEDED -> {
+                    val photoId = info.outputData.getLong(ProtectPhotoWorker.KEY_PHOTO_ID, 0L)
+                    if (photoId <= 0L) {
+                        failed++
+                    } else if (info.outputData.getBoolean(ProtectPhotoWorker.KEY_ALREADY_PROTECTED, false)) {
+                        alreadyProtected++
+                    } else {
+                        newlyProtected++
+                    }
+                }
+                WorkInfo.State.FAILED -> {
+                    failed++
+                    lastErrorCode = info.outputData.getString(ProtectPhotoWorker.KEY_ERROR_CODE)
+                }
+                else -> failed++
+            }
+        }
+
+        when {
+            failed == 0 -> {
+                _protection.value = _protection.value.copy(
+                    completedCount = workIds.size,
+                    totalCount = workIds.size,
+                    phase = ProtectPhase.SUCCEEDED,
+                    message = UiText.StringResource(R.string.protect_succeeded_batch, newlyProtected, alreadyProtected)
+                )
+            }
+            newlyProtected == 0 && alreadyProtected == 0 -> {
+                failProtect(protectWorkerErrorText(lastErrorCode))
+            }
+            else -> {
+                _protection.value = _protection.value.copy(
+                    completedCount = workIds.size,
+                    totalCount = workIds.size,
+                    phase = ProtectPhase.FAILED,
+                    message = UiText.StringResource(
+                        R.string.protect_partial_failure,
+                        newlyProtected,
+                        alreadyProtected,
+                        failed
+                    )
+                )
             }
         }
     }
@@ -392,20 +527,23 @@ class VaultViewModel(
                     if (finished) {
                         restoringPhotoIds.value = restoringPhotoIds.value - photoId
                         removeSavedRestoreWork(photoId)
-                        when (info?.state) {
-                            WorkInfo.State.SUCCEEDED -> {
-                                noticeState.value = "Đã khôi phục ảnh vào thư mục Pictures/ProtectedPhotos và xác minh nguyên vẹn." to false
-                            }
-                            WorkInfo.State.FAILED -> {
-                                val code = info.outputData.getString(RestorePhotoWorker.KEY_ERROR_CODE)
-                                noticeState.value = restoreErrorMessage(code) to true
-                            }
-                            WorkInfo.State.CANCELLED -> {
-                                noticeState.value = "Thao tác khôi phục đã bị huỷ." to true
-                            }
-                            else -> {
-                                noticeState.value = "Không rõ kết quả khôi phục. Hãy kiểm tra lại thư viện ảnh." to true
-                            }
+                        noticeState.value = when (info?.state) {
+                            WorkInfo.State.SUCCEEDED -> NoticeMessage(
+                                UiText.StringResource(R.string.restore_succeeded),
+                                isError = false
+                            )
+                            WorkInfo.State.FAILED -> NoticeMessage(
+                                restoreErrorText(info.outputData.getString(RestorePhotoWorker.KEY_ERROR_CODE)),
+                                isError = true
+                            )
+                            WorkInfo.State.CANCELLED -> NoticeMessage(
+                                UiText.StringResource(R.string.restore_cancelled),
+                                isError = true
+                            )
+                            else -> NoticeMessage(
+                                UiText.StringResource(R.string.restore_unknown),
+                                isError = true
+                            )
                         }
                     }
                     finished
@@ -415,13 +553,16 @@ class VaultViewModel(
             } catch (_: Exception) {
                 restoringPhotoIds.value = restoringPhotoIds.value - photoId
                 removeSavedRestoreWork(photoId)
-                noticeState.value = "Không thể theo dõi tiến trình khôi phục." to true
+                noticeState.value = NoticeMessage(
+                    UiText.StringResource(R.string.restore_track_failed),
+                    isError = true
+                )
             }
         }
     }
 
-    private fun failProtect(message: String) {
-        savedState[KEY_PROTECT_WORK_ID] = null
+    private fun failProtect(message: UiText) {
+        savedState[KEY_PROTECT_WORK_IDS] = ArrayList<String>()
         _protection.value = _protection.value.copy(phase = ProtectPhase.FAILED, message = message)
     }
 
@@ -439,34 +580,49 @@ class VaultViewModel(
 
     companion object {
         private const val FOREGROUND_COOLDOWN_MS = 3_000L
-        private const val KEY_SELECTED_URI = "selected_uri"
-        private const val KEY_SELECTED_NAME = "selected_name"
-        private const val KEY_PROTECT_WORK_ID = "protect_work_id"
+        private const val KEY_SELECTED_URIS = "selected_uris"
+        private const val KEY_SELECTED_NAMES = "selected_names"
+        private const val KEY_PROTECT_WORK_IDS = "protect_work_ids"
         private const val KEY_RESTORE_WORKS = "restore_works"
 
-        private fun selectionErrorMessage(failure: Exception): String = when (failure) {
-            is SecurityException -> "Không có quyền đọc ảnh này. Vui lòng chọn lại ảnh từ bộ nhớ thiết bị."
-            is IOException -> "Không đọc được tệp ảnh hoặc kho lưu trữ. Vui lòng thử lại."
-            is IllegalArgumentException -> "Nguồn ảnh không được hỗ trợ."
-            else -> "Không thể chuẩn bị bảo vệ ảnh. Vui lòng thử lại."
+        private fun restoreInitialProtectState(savedState: SavedStateHandle): ProtectUiState {
+            val uris = savedState.get<ArrayList<String>>(KEY_SELECTED_URIS).orEmpty()
+            val names = savedState.get<ArrayList<String>>(KEY_SELECTED_NAMES).orEmpty()
+            if (uris.isEmpty()) return ProtectUiState()
+            val selected = uris.mapIndexed { index, uri ->
+                SelectedPhoto(uri = uri, displayName = names.getOrElse(index) { "Photo" })
+            }
+            return ProtectUiState(
+                selectedPhotos = selected,
+                totalCount = selected.size,
+                phase = ProtectPhase.READY
+            )
         }
 
-        private fun protectWorkerErrorMessage(code: String?): String = when (code) {
-            "ACCESS_DENIED" -> "Quyền đọc ảnh đã bị từ chối hoặc thu hồi. Vui lòng chọn lại ảnh."
-            "FILE_UNAVAILABLE", "PROVIDER_ERROR", "INVALID_INPUT" -> "Không thể mở tệp ảnh đã chọn."
-            "EMPTY_SOURCE" -> "Tệp đã chọn bị rỗng (0 byte)."
-            "INTEGRITY_ERROR" -> "Không thể xác minh toàn vẹn bản sao. Bản sao cũ (nếu có) vẫn được giữ nguyên."
-            "DATABASE_ERROR" -> "Không thể lưu thông tin vào cơ sở dữ liệu. Vui lòng thử lại."
-            "IO_ERROR" -> "Lỗi đọc/ghi tệp. Kiểm tra dung lượng trống rồi thử lại."
-            else -> "Bảo vệ ảnh thất bại. Vui lòng thử lại."
+        private fun selectionErrorText(failure: Exception): UiText = when (failure) {
+            is SecurityException -> UiText.StringResource(R.string.error_selection_security)
+            is IOException -> UiText.StringResource(R.string.error_selection_io)
+            is IllegalArgumentException -> UiText.StringResource(R.string.error_selection_unsupported)
+            else -> UiText.StringResource(R.string.error_selection_generic)
         }
 
-        private fun restoreErrorMessage(code: String?): String = when (code) {
-            "VAULT_INVALID" -> "Bản sao trong kho bị thiếu hoặc hỏng hash — không thể khôi phục ảnh lỗi."
-            "RESTORE_VERIFY_FAILED" -> "Ảnh xuất ra thư viện không khớp SHA-256 nên đã bị huỷ để tránh ảnh hỏng."
-            "ACCESS_DENIED" -> "Hệ thống từ chối quyền ghi vào thư viện ảnh."
-            "RECORD_NOT_FOUND" -> "Không tìm thấy thông tin ảnh trong cơ sở dữ liệu."
-            else -> "Khôi phục thất bại. Kiểm tra bộ nhớ trống rồi thử lại."
+        private fun protectWorkerErrorText(code: String?): UiText = when (code) {
+            "ACCESS_DENIED" -> UiText.StringResource(R.string.error_worker_access_denied)
+            "FILE_UNAVAILABLE", "PROVIDER_ERROR", "INVALID_INPUT" ->
+                UiText.StringResource(R.string.error_worker_file_unavailable)
+            "EMPTY_SOURCE" -> UiText.StringResource(R.string.error_worker_empty_source)
+            "INTEGRITY_ERROR" -> UiText.StringResource(R.string.error_worker_integrity)
+            "DATABASE_ERROR" -> UiText.StringResource(R.string.error_worker_database)
+            "IO_ERROR" -> UiText.StringResource(R.string.error_worker_io)
+            else -> UiText.StringResource(R.string.error_worker_generic)
+        }
+
+        private fun restoreErrorText(code: String?): UiText = when (code) {
+            "VAULT_INVALID" -> UiText.StringResource(R.string.restore_failed_vault_invalid)
+            "RESTORE_VERIFY_FAILED" -> UiText.StringResource(R.string.restore_failed_verify)
+            "ACCESS_DENIED" -> UiText.StringResource(R.string.restore_failed_access_denied)
+            "RECORD_NOT_FOUND" -> UiText.StringResource(R.string.restore_failed_not_found)
+            else -> UiText.StringResource(R.string.restore_failed_generic)
         }
 
         fun factory(

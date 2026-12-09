@@ -8,7 +8,6 @@ import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
-import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.lifecycle.SavedStateHandle
 import androidx.room.Room
@@ -20,6 +19,7 @@ import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
+import io.github.lead21pc.photoprotector.R
 import io.github.lead21pc.photoprotector.data.OriginalChecker
 import io.github.lead21pc.photoprotector.data.PhotoRepository
 import io.github.lead21pc.photoprotector.data.ProtectedPhotosDatabase
@@ -41,6 +41,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -119,7 +120,7 @@ class VaultViewModelTest {
     }
 
     @Test
-    fun pickProtectDeepVerifyAndRestoreFlowWorksAndRotationDoesNotTriggerDeepHash() = runBlocking {
+    fun batchPickProtectVerifyRestoreAndDeleteFlowWorksWithoutDeepHashOnRotation() = runBlocking {
         val recoveryFlow = MutableStateFlow<VaultCoordinator.RecoverySummary?>(null)
         val vm = VaultViewModel(repository, SavedStateHandle(), recoveryFlow)
         val collectJob = launch(Dispatchers.Main) {
@@ -128,54 +129,69 @@ class VaultViewModelTest {
 
         vm.onPickerUnavailable()
         assertEquals(ProtectPhase.FAILED, vm.protection.value.phase)
+        assertEquals(UiText.StringResource(R.string.error_picker_unavailable), vm.protection.value.message)
 
-        val uri = FakeMediaProvider.SOURCE_URI
-        vm.onPhotoPicked(uri)
+        // Batch pick 2 photos
+        vm.onPhotosPicked(listOf(FakeMediaProvider.SOURCE_URI_1, FakeMediaProvider.SOURCE_URI_2))
         withTimeout(5_000) {
             vm.protection.first { it.phase == ProtectPhase.READY }
         }
-        assertEquals("vacation.png", vm.protection.value.displayName)
+        assertEquals(2, vm.protection.value.selectedPhotos.size)
 
-        vm.protectSelectedPhoto()
+        vm.protectSelectedPhotos()
         withTimeout(5_000) {
             vm.protection.first { it.phase == ProtectPhase.SUCCEEDED }
         }
+        assertEquals(
+            UiText.StringResource(R.string.protect_succeeded_batch, 2, 0),
+            vm.protection.value.message
+        )
+
         withTimeout(5_000) {
-            vm.vaultState.first { it.items.size == 1 }
+            vm.vaultState.first { it.items.size == 2 }
         }
 
         // Immediate foreground/rotation re-entry must NOT trigger deep SHA-256 verification.
         vm.onForeground()
-        val beforeDeepVerify = vm.vaultState.value.items.single()
-        assertEquals(VaultStorage.QuickCheckStatus.OK, beforeDeepVerify.quickStatus)
-        assertNull(beforeDeepVerify.deepIntegrity)
+        assertTrue(vm.vaultState.value.items.all { it.quickStatus == VaultStorage.QuickCheckStatus.OK })
+        assertTrue(vm.vaultState.value.items.all { it.deepIntegrity == null })
 
         // Explicit deep verify updates integrity to VERIFIED.
         vm.runDeepVerifyAll()
         withTimeout(5_000) {
             vm.vaultState.first {
                 it.deepVerifyProgress == null &&
-                    it.items.singleOrNull()?.deepIntegrity == VaultStorage.VaultIntegrity.VERIFIED
+                    it.items.all { item -> item.deepIntegrity == VaultStorage.VaultIntegrity.VERIFIED }
             }
         }
 
-        // Restore copies back and preserves vault item.
-        val photoId = vm.vaultState.value.items.single().entity.id
-        vm.restorePhoto(photoId)
+        // Restore first item copies back and preserves vault item.
+        val firstPhoto = vm.vaultState.value.items.first().entity
+        vm.restorePhoto(firstPhoto.id)
         withTimeout(5_000) {
-            vm.vaultState.first {
-                !it.items.single().isRestoring &&
-                    it.items.single().entity.lastRestoredUri != null
+            vm.vaultState.first { state ->
+                val item = state.items.first { it.entity.id == firstPhoto.id }
+                !item.isRestoring && item.entity.lastRestoredUri != null
             }
         }
-        assertTrue(vm.vaultState.value.noticeMessage?.contains("Pictures/ProtectedPhotos") == true)
-        assertFalseIsError(vm.vaultState.value.noticeIsError)
+        assertEquals(
+            NoticeMessage(UiText.StringResource(R.string.restore_succeeded), isError = false),
+            vm.vaultState.value.notice
+        )
+
+        // Delete first item removes only that copy and notifies user.
+        vm.deletePhoto(firstPhoto.id)
+        withTimeout(5_000) {
+            vm.vaultState.first { it.items.size == 1 }
+        }
+        assertEquals(
+            NoticeMessage(UiText.StringResource(R.string.delete_succeeded), isError = false),
+            vm.vaultState.value.notice
+        )
+        assertFalse(vm.vaultState.value.notice?.isError ?: true)
+        assertNull(storage.resolveVaultFile(firstPhoto.vaultFileName)?.takeIf { it.exists() })
 
         collectJob.cancel()
-    }
-
-    private fun assertFalseIsError(value: Boolean) {
-        assertTrue("Expected non-error notice", !value)
     }
 
     class FakeMediaProvider : ContentProvider() {
@@ -188,7 +204,8 @@ class VaultViewModelTest {
             selectionArgs: Array<out String>?,
             sortOrder: String?
         ): Cursor = MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME)).apply {
-            addRow(arrayOf("vacation.png"))
+            val name = if (uri == SOURCE_URI_2) "receipt.png" else "vacation.png"
+            addRow(arrayOf(name))
         }
 
         override fun getType(uri: Uri): String = "image/png"
@@ -199,9 +216,10 @@ class VaultViewModelTest {
         }
 
         override fun openAssetFile(uri: Uri, mode: String): AssetFileDescriptor {
-            if (uri == SOURCE_URI) {
+            if (uri == SOURCE_URI_1 || uri == SOURCE_URI_2) {
+                val extraByte: Byte = if (uri == SOURCE_URI_2) 99 else 4
                 val src = File.createTempFile("vm_src_", ".png").apply {
-                    writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4))
+                    writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, extraByte))
                     deleteOnExit()
                 }
                 return AssetFileDescriptor(
@@ -234,7 +252,8 @@ class VaultViewModelTest {
 
         companion object {
             const val AUTHORITY = "io.github.lead21pc.photoprotector.test.vmprovider"
-            val SOURCE_URI: Uri = Uri.parse("content://$AUTHORITY/source/1")
+            val SOURCE_URI_1: Uri = Uri.parse("content://$AUTHORITY/source/1")
+            val SOURCE_URI_2: Uri = Uri.parse("content://$AUTHORITY/source/2")
             val RESTORE_COLLECTION_URI: Uri = Uri.parse("content://$AUTHORITY/mediastore")
             var restoredFile: File? = null
 

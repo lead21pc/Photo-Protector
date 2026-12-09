@@ -125,6 +125,10 @@ class PhotoRepository(
         }
     }
 
+    suspend fun deletePhoto(photoId: Long): Boolean = withContext(Dispatchers.IO) {
+        coordinator.deleteProtectedPhoto(photoId)
+    }
+
     companion object {
         private const val TAG = "PhotoRepository"
     }
