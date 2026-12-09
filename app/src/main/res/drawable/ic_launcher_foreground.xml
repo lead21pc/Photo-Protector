@@ -1,8 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/ic_shield_photo_icon"
-        android:gravity="center" />
-</layer-list>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,22L30,32v19c0,15.2 10.2,29.4 24,33 13.8,-3.6 24,-17.8 24,-33V32L54,22z" />
+    <path
+        android:fillColor="#0E7490"
+        android:pathData="M41,62l9,-11 6,7 5,-6 7,10H41z" />
+    <path
+        android:fillColor="#0E7490"
+        android:pathData="M47,42a3.5,3.5 0,1 0,0 7a3.5,3.5 0,1 0,0 -7z" />
+</vector>
