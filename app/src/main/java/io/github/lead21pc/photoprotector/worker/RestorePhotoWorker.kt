@@ -2,6 +2,7 @@ package io.github.lead21pc.photoprotector.worker
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.sqlite.SQLiteException
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
@@ -105,11 +106,19 @@ class RestorePhotoWorker(
             val publishValues = ContentValues().apply {
                 put(MediaStore.Images.Media.IS_PENDING, 0)
             }
-            resolver.update(insertedUri, publishValues, null, null)
+            // Zero rows means the item is still pending: invisible in the gallery and later purged.
+            if (resolver.update(insertedUri, publishValues, null, null) != 1) {
+                throw IOException("MediaStore did not publish the restored entry")
+            }
             published = true
 
+            // The photo is in the gallery now. Reporting failure would only make the user restore a duplicate.
             withContext(NonCancellable) {
-                dao.recordRestore(entity.id, insertedUri.toString(), System.currentTimeMillis())
+                try {
+                    dao.recordRestore(entity.id, insertedUri.toString(), System.currentTimeMillis())
+                } catch (e: SQLiteException) {
+                    Log.w(TAG, "Restored, but could not record it: ${e.javaClass.simpleName}")
+                }
             }
 
             successResult(entity.id, insertedUri.toString())

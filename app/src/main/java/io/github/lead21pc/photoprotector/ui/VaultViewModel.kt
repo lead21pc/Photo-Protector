@@ -13,6 +13,7 @@ import io.github.lead21pc.photoprotector.data.OriginalChecker
 import io.github.lead21pc.photoprotector.data.PhotoRepository
 import io.github.lead21pc.photoprotector.data.ProtectedPhotoEntity
 import io.github.lead21pc.photoprotector.storage.VaultCoordinator
+import io.github.lead21pc.photoprotector.storage.VaultSidecar
 import io.github.lead21pc.photoprotector.storage.VaultStorage
 import io.github.lead21pc.photoprotector.worker.ProtectPhotoWorker
 import io.github.lead21pc.photoprotector.worker.RestorePhotoWorker
@@ -238,9 +239,15 @@ class VaultViewModel(
                         deepIntegrities.value = deepIntegrities.value + (id to integrity)
                     }
                 }
-                val invalid = deepIntegrities.value.values.count { it != VaultStorage.VaultIntegrity.VERIFIED }
+                // Copies deleted while verifying report MISSING; they are not a problem to warn about.
+                val remainingIds = repository.observeAll().first().mapTo(mutableSetOf()) { it.id }
+                deepIntegrities.value = deepIntegrities.value.filterKeys { it in remainingIds }
+                val verifiedIds = current.map { it.id }.filter { it in remainingIds }
+                val invalid = verifiedIds.count {
+                    deepIntegrities.value[it] != VaultStorage.VaultIntegrity.VERIFIED
+                }
                 noticeState.value = if (invalid == 0) {
-                    NoticeMessage(UiText.StringResource(R.string.deep_verify_all_ok, current.size), isError = false)
+                    NoticeMessage(UiText.StringResource(R.string.deep_verify_all_ok, verifiedIds.size), isError = false)
                 } else {
                     NoticeMessage(UiText.StringResource(R.string.deep_verify_issues, invalid), isError = true)
                 }
@@ -272,9 +279,7 @@ class VaultViewModel(
 
         viewModelScope.launch {
             try {
-                val selections = distinctUris.map { uri ->
-                    SelectedPhoto(uri = uri.toString(), displayName = repository.readDisplayName(uri))
-                }
+                val selections = readSelections(distinctUris)
                 savedState[KEY_SELECTED_URIS] = ArrayList(selections.map { it.uri })
                 savedState[KEY_SELECTED_NAMES] = ArrayList(selections.map { it.displayName })
                 _protection.value = ProtectUiState(
@@ -288,6 +293,28 @@ class VaultViewModel(
                 failProtect(selectionErrorText(failure))
             }
         }
+    }
+
+    /**
+     * One unreadable photo must not discard the whole batch: it stays selected under a placeholder
+     * name and its worker reports the real error. Fails only when no photo could be read.
+     */
+    private suspend fun readSelections(uris: List<Uri>): List<SelectedPhoto> {
+        var readable = 0
+        var firstFailure: Exception? = null
+        val selections = uris.map { uri ->
+            val name = try {
+                repository.readDisplayName(uri).also { readable++ }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (firstFailure == null) firstFailure = failure
+                VaultSidecar.sanitizeDisplayName(null)
+            }
+            SelectedPhoto(uri = uri.toString(), displayName = name)
+        }
+        firstFailure?.let { if (readable == 0) throw it }
+        return selections
     }
 
     fun onPickerUnavailable() {
@@ -387,7 +414,10 @@ class VaultViewModel(
             } catch (_: Exception) {
                 // Individual failures map to INACCESSIBLE.
             } finally {
-                isCheckingOriginals.value = false
+                // A cancelled job's cleanup can run after its replacement has already started.
+                if (originalCheckJob === coroutineContext[Job] || originalCheckJob?.isActive != true) {
+                    isCheckingOriginals.value = false
+                }
             }
         }
     }

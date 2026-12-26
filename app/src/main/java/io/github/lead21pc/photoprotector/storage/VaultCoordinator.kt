@@ -44,14 +44,13 @@ class VaultCoordinator(
         val vaultFileName = storage.vaultFileNameFor(operationId)
         val cleanName = VaultSidecar.sanitizeDisplayName(displayName)
 
-        // 1. Fast idempotency & duplicate pre-check before touching provider streams.
-        val (alreadyForOp, candidateDuplicates) = mutex.withLock {
+        // 1. Fast idempotency pre-check before touching provider streams.
+        val alreadyForOp = mutex.withLock {
             val opRow = dao.findByVaultFileName(vaultFileName)
-            val dupRows = if (opRow == null) dao.findByOriginalUri(originalUri) else emptyList()
             if (opRow == null) {
                 activeOperations.add(operationId)
             }
-            opRow to dupRows
+            opRow
         }
 
         if (alreadyForOp != null) {
@@ -64,17 +63,6 @@ class VaultCoordinator(
         }
 
         try {
-            // Check existing healthy copies outside the mutex (deepVerify reads immutable files).
-            for (existing in candidateDuplicates) {
-                if (storage.deepVerify(existing.vaultFileName, existing.sha256) == VaultStorage.VaultIntegrity.VERIFIED) {
-                    return ProtectOutcome(existing.id, alreadyProtected = true)
-                }
-            }
-            if (candidateDuplicates.isNotEmpty()) {
-                // Existing row for this URI has a missing/corrupt backup; refuse to silently mask it.
-                throw VaultIntegrityException()
-            }
-
             // 2. Stage copy & hash OUTSIDE the mutex so slow providers cannot block reads/checks.
             val staged = storage.stageCopy(operationId, resolverMimeType, openSource)
             try {
@@ -98,6 +86,18 @@ class VaultCoordinator(
                             throw VaultIntegrityException()
                         }
                         val now = System.currentTimeMillis()
+                        // The earlier run may have died before its sidecar was promoted.
+                        storage.writeSidecarIfMissing(
+                            VaultSidecar(
+                                vaultFileName = vaultFileName,
+                                displayName = cleanName,
+                                mimeType = staged.detectedMimeType,
+                                sha256 = existingHash,
+                                sizeBytes = existingTarget.length(),
+                                originalUri = originalUri,
+                                createdAt = now
+                            )
+                        )
                         val adoptedId = withContext(NonCancellable) {
                             dao.insert(
                                 ProtectedPhotoEntity(
@@ -116,15 +116,14 @@ class VaultCoordinator(
                         return@withLock ProtectOutcome(adoptedId, alreadyProtected = false)
                     }
 
-                    // Re-check originalUri under lock in case another worker committed while we staged.
-                    val lockedDuplicates = dao.findByOriginalUri(originalUri)
-                    for (existing in lockedDuplicates) {
+                    // A URI is not proof of identical content: the original may have been edited in place
+                    // since it was last protected. Only an intact copy of these exact bytes is a duplicate.
+                    // An outdated or damaged copy is kept as is, and a new copy is added next to it.
+                    for (existing in dao.findByOriginalUri(originalUri)) {
+                        if (existing.sha256 != staged.sha256) continue
                         if (storage.deepVerify(existing.vaultFileName, existing.sha256) == VaultStorage.VaultIntegrity.VERIFIED) {
                             return@withLock ProtectOutcome(existing.id, alreadyProtected = true)
                         }
-                    }
-                    if (lockedDuplicates.isNotEmpty()) {
-                        throw VaultIntegrityException()
                     }
 
                     val now = System.currentTimeMillis()
@@ -170,11 +169,12 @@ class VaultCoordinator(
     }
 
     suspend fun startupMaintenance(): RecoverySummary {
-        val triggeredByCorruption = rebuildMarkerFile.exists()
         val tempCleaned = mutex.withLock {
             storage.cleanupTempFilesOnly(activeOperations.toSet())
         }
+        // This may be the first DB access and thus what detects corruption, so read the marker after it.
         val currentRefs = dao.allVaultFileNames().toSet()
+        val triggeredByCorruption = rebuildMarkerFile.exists()
         val unindexed = storage.discoverUnindexedVaultFiles(currentRefs)
         var recovered = 0
 
@@ -184,6 +184,8 @@ class VaultCoordinator(
                 val now = System.currentTimeMillis()
                 for (entry in unindexed) {
                     if (entry.vaultFileName in refreshedRefs) continue
+                    // The scan ran without the lock, so the user may have deleted this copy meanwhile.
+                    if (storage.resolveVaultFile(entry.vaultFileName)?.isFile != true) continue
                     val sidecar = entry.sidecar
                     val entity = ProtectedPhotoEntity(
                         vaultFileName = entry.vaultFileName,
@@ -191,10 +193,11 @@ class VaultCoordinator(
                         mimeType = sidecar?.mimeType ?: entry.detectedMimeType,
                         sha256 = entry.sha256,
                         sizeBytes = entry.sizeBytes,
-                        vaultLastModified = entry.lastModified,
+                        // 0 never matches a real mtime, so a damaged copy shows as changed right away.
+                        vaultLastModified = if (entry.matchesRecord) entry.lastModified else 0L,
                         originalUri = sidecar?.originalUri ?: "",
                         createdAt = sidecar?.createdAt ?: entry.lastModified.takeIf { it > 0L } ?: now,
-                        lastVerifiedAt = now
+                        lastVerifiedAt = if (entry.matchesRecord) now else 0L
                     )
                     val rowId = withContext(NonCancellable) {
                         dao.insertIgnore(entity)
@@ -227,11 +230,12 @@ class VaultCoordinator(
         return result
     }
 
-    suspend fun deleteProtectedPhoto(photoId: Long): Boolean = mutex.withLock {
-        val entity = dao.findById(photoId) ?: return@withLock false
+    /** Deletes the vault copy and its row. Returns the removed row, or null if there was none. */
+    suspend fun deleteProtectedPhoto(photoId: Long): ProtectedPhotoEntity? = mutex.withLock {
+        val entity = dao.findById(photoId) ?: return@withLock null
         withContext(NonCancellable) {
             storage.deleteVaultEntry(entity.vaultFileName)
-            dao.deleteById(photoId) > 0
+            entity.takeIf { dao.deleteById(photoId) > 0 }
         }
     }
 }

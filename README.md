@@ -13,9 +13,10 @@ A personal, **100% offline** Android utility that keeps private backup copies of
    - Streams each source once into a staging `.part` file while computing SHA-256 and detecting image MIME type from magic bytes.
    - Calls `fsync` on the staging descriptor, re-verifies SHA-256, then atomically renames the backup to `copy-<uuid>.vault` alongside a `copy-<uuid>.meta.json` sidecar.
    - External provider I/O runs **outside the vault mutex** so slow providers do not block vault browsing or quick checks.
+   - Protecting a photo again is a no-op only if an intact copy of the same bytes exists. If the original was edited in place, or its earlier copy is damaged, a new copy is added and the old one is kept.
    - Original photos are never modified or deleted.
 3. **Database Corruption Protection & Self-Recovery**
-   - `SafeOpenHelperFactory` overrides SQLite's default silent-delete corruption handler: corrupted database files are preserved as `.corrupt-*`, and the Room index is automatically rebuilt from `.vault` files and `.meta.json` sidecars.
+   - `SafeOpenHelperFactory` overrides SQLite's default silent-delete corruption handler: corrupted database files are preserved as `.corrupt-*`, and the Room index is automatically rebuilt from `.vault` files and `.meta.json` sidecars. A copy that no longer matches its recorded SHA-256 is listed as damaged, never re-certified.
    - Temporary cleanup (`cleanupTempFilesOnly`) **only** removes orphaned `.part` / `.meta.part` files and never deletes `.vault` or `.meta.json` backups.
 4. **Independent Vault & Original Status Checks**
    - Opening the app or rotating the screen runs an `O(1)` file attribute check without re-hashing the entire vault.
@@ -32,7 +33,7 @@ A personal, **100% offline** Android utility that keeps private backup copies of
 
 ## Storage Boundaries (Important)
 
-- **100% offline:** no network permissions, no cloud sync, no user accounts, no analytics or telemetry.
+- **100% offline:** no `INTERNET` permission, so the app cannot open network connections. No cloud sync, no user accounts, no analytics or telemetry. (WorkManager adds `ACCESS_NETWORK_STATE`, `WAKE_LOCK`, `RECEIVE_BOOT_COMPLETED`, and `FOREGROUND_SERVICE` to the merged manifest for job scheduling; none of them grants network or photo access.)
 - **Sandbox storage:** vault copies reside in app-private storage (`files/protected_vault/`) without additional encryption beyond the Android app sandbox.
 - **Not a device-loss backup:** uninstalling the app or clearing app data permanently deletes all private vault copies and metadata. Keep independent backups for irreplaceable photos.
 

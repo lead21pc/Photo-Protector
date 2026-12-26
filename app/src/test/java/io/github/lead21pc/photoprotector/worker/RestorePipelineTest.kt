@@ -184,6 +184,44 @@ class RestorePipelineTest {
         assertNull(db.photoDao().findById(protected.photoId)!!.lastRestoredUri)
     }
 
+    private suspend fun protectAndRestore(): Pair<Long, ListenableWorker.Result> {
+        val protected = coordinator.protectFromSource(
+            operationId = UUID.randomUUID(),
+            originalUri = "content://external.provider/images/1",
+            displayName = "photo.jpg",
+            resolverMimeType = "image/jpeg"
+        ) { ByteArrayInputStream(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 1)) }
+        val worker = TestListenableWorkerBuilder<RestorePhotoWorker>(context)
+            .setInputData(RestorePhotoWorker.inputData(protected.photoId))
+            .setWorkerFactory(workerFactory())
+            .build()
+        return protected.photoId to worker.doWork()
+    }
+
+    @Test
+    fun restoreIsNotReportedAsDoneWhenMediaStoreDoesNotPublish() = runTest {
+        FakeMediaStoreProvider.publishedRows = 0
+
+        val (photoId, result) = protectAndRestore()
+
+        assertEquals(ListenableWorker.Result.retry(), result)
+        assertTrue("DELETE_PENDING" in FakeMediaStoreProvider.events)
+        assertNull(db.photoDao().findById(photoId)!!.lastRestoredUri)
+    }
+
+    @Test
+    fun publishedRestoreSucceedsEvenIfRecordingItFails() = runTest {
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_record BEFORE UPDATE OF lastRestoredUri ON protected_photos " +
+                "BEGIN SELECT RAISE(ABORT, 'simulated'); END"
+        )
+
+        val (_, result) = protectAndRestore()
+
+        assertTrue("Expected Success but got $result", result is ListenableWorker.Result.Success)
+        assertTrue("DELETE_PENDING" !in FakeMediaStoreProvider.events)
+    }
+
     class FakeMediaStoreProvider : ContentProvider() {
         override fun onCreate(): Boolean = true
 
@@ -223,7 +261,7 @@ class RestorePipelineTest {
             val pending = values?.getAsInteger(MediaStore.Images.Media.IS_PENDING) ?: -1
             currentIsPending = pending
             events += "UPDATE_PENDING_$pending"
-            return 1
+            return publishedRows
         }
 
         override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int {
@@ -246,6 +284,7 @@ class RestorePipelineTest {
             var lastInsertedMimeType: String? = null
             var storedFile: File? = null
             var tamperReadback: Boolean = false
+            var publishedRows: Int = 1
 
             fun register(context: Context) {
                 Robolectric.buildContentProvider(FakeMediaStoreProvider::class.java).create(AUTHORITY)
@@ -259,6 +298,7 @@ class RestorePipelineTest {
                 storedFile?.delete()
                 storedFile = null
                 tamperReadback = false
+                publishedRows = 1
             }
         }
     }

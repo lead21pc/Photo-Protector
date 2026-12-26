@@ -7,9 +7,11 @@ import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -190,24 +192,60 @@ class VaultStorageTest {
                 createdAt = 6666L
             )
         )
-        // Tamper with sidecar 2's hash so it should be ignored while the .vault bytes are still recovered.
+        // Bytes no longer matching the recorded hash must be reported as damaged, not re-certified.
         Files.writeString(
             File(vaultDir, storage.sidecarFileNameFor(name2)).toPath(),
-            """{"schemaVersion":1,"vaultFileName":"$name2","displayName":"evil","mimeType":"image/jpeg","sha256":"${"0".repeat(64)}","sizeBytes":7,"originalUri":"x","createdAt":1}"""
+            """{"schemaVersion":1,"vaultFileName":"$name2","displayName":"holiday.jpg","mimeType":"image/jpeg","sha256":"${"0".repeat(64)}","sizeBytes":7,"originalUri":"x","createdAt":1}"""
         )
 
+        // Without any sidecar, the bytes themselves are the only reference left.
+        val name3 = storage.vaultFileNameFor(UUID.randomUUID())
+        File(vaultDir, name3).writeBytes(jpgBytes)
+
         val recovered = storage.discoverUnindexedVaultFiles(referencedNames = emptySet())
-        assertEquals(2, recovered.size)
+        assertEquals(3, recovered.size)
+
+        val entry3 = recovered.first { it.vaultFileName == name3 }
+        assertNull(entry3.sidecar)
+        assertTrue(entry3.matchesRecord)
+        assertEquals(sha256Hex(jpgBytes), entry3.sha256)
 
         val entry1 = recovered.first { it.vaultFileName == storage.vaultFileNameFor(op1) }
         assertNotNull(entry1.sidecar)
+        assertTrue(entry1.matchesRecord)
         assertEquals("family.png", entry1.sidecar?.displayName)
         assertEquals("image/png", entry1.detectedMimeType)
 
         val entry2 = recovered.first { it.vaultFileName == name2 }
-        assertNull(entry2.sidecar)
-        assertEquals(sha256Hex(jpgBytes), entry2.sha256)
+        assertFalse(entry2.matchesRecord)
+        assertEquals("0".repeat(64), entry2.sha256)
+        assertEquals("holiday.jpg", entry2.sidecar?.displayName)
         assertEquals("image/jpeg", entry2.detectedMimeType)
+    }
+
+    @Test
+    fun oneUnreadableVaultFileDoesNotBlockRecoveryOfOthers() = runTest {
+        val (storage, vaultDir) = createStorage()
+        vaultDir.mkdirs()
+        val names = List(3) { storage.vaultFileNameFor(UUID.randomUUID()) }
+        names.forEach { File(vaultDir, it).writeBytes(byteArrayOf(1, 2, 3)) }
+        val unreadable = File(vaultDir, names[1]).apply { setReadable(false, false) }
+        assumeFalse("File permissions are not enforced for this user (root)", unreadable.canRead())
+
+        val recovered = storage.discoverUnindexedVaultFiles(referencedNames = emptySet())
+
+        assertEquals(setOf(names[0], names[2]), recovered.map { it.vaultFileName }.toSet())
+        assertTrue(unreadable.exists())
+    }
+
+    @Test
+    fun restoredFileNamesKeepRawAndTiffExtensions() {
+        assertEquals("DSC1.dng", MimeDetector.ensureFileNameWithExtension("DSC1.dng", "image/x-adobe-dng"))
+        assertEquals("scan.tiff", MimeDetector.ensureFileNameWithExtension("scan.tiff", "image/tiff"))
+        assertEquals("IMG.CR2", MimeDetector.ensureFileNameWithExtension("IMG.CR2", "image/x-canon-cr2"))
+        assertEquals("v1.0.jpg", MimeDetector.ensureFileNameWithExtension("v1.0", "image/jpeg"))
+        assertEquals("scan.tif", MimeDetector.ensureFileNameWithExtension("scan", "image/tiff"))
+        assertEquals("photo.jpg", MimeDetector.ensureFileNameWithExtension("photo", "image/x-unknown"))
     }
 
     @Test

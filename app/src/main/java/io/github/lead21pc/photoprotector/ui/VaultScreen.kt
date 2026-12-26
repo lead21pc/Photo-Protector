@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Warning
@@ -546,7 +548,10 @@ private fun PhotoDetailsDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.details_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 DetailRow(stringResource(R.string.details_file_name), entity.displayName)
                 DetailRow(stringResource(R.string.details_mime_type), entity.mimeType)
                 DetailRow(stringResource(R.string.details_size), Formatter.formatFileSize(context, entity.sizeBytes))
