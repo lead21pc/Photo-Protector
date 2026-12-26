@@ -76,7 +76,7 @@ object MimeDetector {
         return "image/jpeg"
     }
 
-    fun extensionForMime(mimeType: String): String = when (mimeType.lowercase(Locale.ROOT)) {
+    fun extensionForMime(mimeType: String): String? = when (mimeType.lowercase(Locale.ROOT)) {
         "image/jpeg", "image/jpg" -> ".jpg"
         "image/png" -> ".png"
         "image/webp" -> ".webp"
@@ -85,7 +85,10 @@ object MimeDetector {
         "image/heif" -> ".heif"
         "image/avif" -> ".avif"
         "image/bmp", "image/x-ms-bmp" -> ".bmp"
-        else -> ".jpg"
+        "image/tiff" -> ".tif"
+        "image/x-adobe-dng" -> ".dng"
+        "image/svg+xml" -> ".svg"
+        else -> null
     }
 
     fun ensureFileNameWithExtension(rawDisplayName: String, mimeType: String): String {
@@ -101,12 +104,15 @@ object MimeDetector {
             if (currentExt in KNOWN_IMAGE_EXTENSIONS) {
                 return sanitized
             }
+            // Types without a known extension (camera RAW variants) keep the one they came with.
+            if (expectedExt == null) return sanitized
         }
-        return sanitized + expectedExt
+        return sanitized + (expectedExt ?: ".jpg")
     }
 
     private val IMAGE_MIME_REGEX = Regex("^image/[a-z0-9.+\\-]+$")
     private val KNOWN_IMAGE_EXTENSIONS = setOf(
-        ".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif", ".avif", ".bmp"
+        ".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif", ".avif", ".bmp",
+        ".tif", ".tiff", ".dng", ".svg"
     )
 }

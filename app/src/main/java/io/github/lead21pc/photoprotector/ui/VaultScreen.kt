@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Warning
@@ -75,6 +77,7 @@ fun VaultScreen(
     val protection by viewModel.protection.collectAsStateWithLifecycle()
     val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
     var detailEntity by remember { mutableStateOf<ProtectedPhotoEntity?>(null) }
+    var showExportDialog by remember { mutableStateOf(false) }
     var deleteCandidate by remember { mutableStateOf<ProtectedPhotoEntity?>(null) }
 
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
@@ -89,11 +92,25 @@ fun VaultScreen(
         }
     }
 
+    val exportFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { folder ->
+        if (folder != null) {
+            viewModel.exportVault(folder)
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.app_name)) },
                 actions = {
+                    TextButton(
+                        enabled = vaultState.items.isNotEmpty() && vaultState.exportProgress == null,
+                        onClick = { showExportDialog = true }
+                    ) {
+                        Text(stringResource(R.string.action_export))
+                    }
                     val verifying = vaultState.deepVerifyProgress != null
                     TextButton(
                         enabled = vaultState.items.isNotEmpty() && !verifying,
@@ -198,6 +215,39 @@ fun VaultScreen(
                 }
             }
 
+            vaultState.exportProgress?.let { (done, total) ->
+                item(key = "export_progress") {
+                    Column(Modifier.fillMaxWidth()) {
+                        if (total > 0) {
+                            LinearProgressIndicator(
+                                progress = { done.toFloat() / total },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (total > 0) {
+                                    stringResource(R.string.export_progress, done, total)
+                                } else {
+                                    stringResource(R.string.export_preparing)
+                                },
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            TextButton(onClick = viewModel::cancelExport) {
+                                Text(stringResource(R.string.action_cancel))
+                            }
+                        }
+                    }
+                }
+            }
+
             val inaccessibleCount = vaultState.items.count {
                 it.originalStatus == OriginalChecker.OriginalStatus.INACCESSIBLE
             }
@@ -294,6 +344,38 @@ fun VaultScreen(
 
     detailEntity?.let { entity ->
         PhotoDetailsDialog(entity = entity, onDismiss = { detailEntity = null })
+    }
+
+    if (showExportDialog) {
+        AlertDialog(
+            onDismissRequest = { showExportDialog = false },
+            title = { Text(stringResource(R.string.export_dialog_title)) },
+            text = {
+                Text(
+                    text = stringResource(R.string.export_dialog_body),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showExportDialog = false
+                        try {
+                            exportFolderLauncher.launch(null)
+                        } catch (_: ActivityNotFoundException) {
+                            viewModel.onFolderPickerUnavailable()
+                        }
+                    }
+                ) {
+                    Text(stringResource(R.string.action_choose_folder))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 
     deleteCandidate?.let { entity ->
@@ -546,7 +628,10 @@ private fun PhotoDetailsDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.details_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 DetailRow(stringResource(R.string.details_file_name), entity.displayName)
                 DetailRow(stringResource(R.string.details_mime_type), entity.mimeType)
                 DetailRow(stringResource(R.string.details_size), Formatter.formatFileSize(context, entity.sizeBytes))

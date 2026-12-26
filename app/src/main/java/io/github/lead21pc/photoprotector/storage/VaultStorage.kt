@@ -42,10 +42,15 @@ class VaultStorage(
         val detectedMimeType: String
     )
 
+    /**
+     * [sha256] and [sizeBytes] are the values recorded at protect time when a sidecar exists.
+     * [matchesRecord] is false when the bytes on disk no longer match them, i.e. the copy is damaged.
+     */
     data class RecoveredVaultEntry(
         val vaultFileName: String,
         val sha256: String,
         val sizeBytes: Long,
+        val matchesRecord: Boolean,
         val lastModified: Long,
         val sidecar: VaultSidecar?,
         val detectedMimeType: String
@@ -160,10 +165,7 @@ class VaultStorage(
         try {
             currentCoroutineContext().ensureActive()
             withContext(NonCancellable) {
-                FileOutputStream(metaTempFile).use { out ->
-                    out.write(sidecar.toJson().toByteArray(Charsets.UTF_8))
-                    out.fd.sync()
-                }
+                writeAndSync(metaTempFile, sidecar)
                 moveSafely(staged.tempFile, targetVaultFile)
                 moveSafely(metaTempFile, metaTargetFile)
                 syncDirectory(directory)
@@ -183,6 +185,25 @@ class VaultStorage(
                 }
             }
             throw failure
+        }
+    }
+
+    /** Caller MUST hold the coordinator mutex. Never replaces an existing sidecar. */
+    suspend fun writeSidecarIfMissing(sidecar: VaultSidecar) {
+        val target = File(directory, sidecarFileNameFor(sidecar.vaultFileName))
+        if (target.exists()) return
+        val temp = File(directory, sidecar.vaultFileName.removeSuffix(".vault") + ".meta.part")
+        withContext(NonCancellable) {
+            writeAndSync(temp, sidecar)
+            moveSafely(temp, target)
+            syncDirectory(directory)
+        }
+    }
+
+    private fun writeAndSync(target: File, sidecar: VaultSidecar) {
+        FileOutputStream(target).use { out ->
+            out.write(sidecar.toJson().toByteArray(Charsets.UTF_8))
+            out.fd.sync()
         }
     }
 
@@ -295,50 +316,59 @@ class VaultStorage(
             if (!file.isFile || !VAULT_FILE_REGEX.matches(file.name)) continue
             if (file.name in referencedNames) continue
 
-            val sizeBytes = file.length()
-            if (sizeBytes <= 0L) continue
-
-            val header = ByteArray(64)
-            var headerLen = 0
-            val digest = MessageDigest.getInstance("SHA-256")
-            file.inputStream().use { input ->
-                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val count = input.read(buffer)
-                    if (count == -1) break
-                    if (headerLen < header.size) {
-                        val toCopy = minOf(count, header.size - headerLen)
-                        System.arraycopy(buffer, 0, header, headerLen, toCopy)
-                        headerLen += toCopy
-                    }
-                    digest.update(buffer, 0, count)
-                }
+            try {
+                readUnindexedVaultFile(file)?.let { recovered += it }
+            } catch (_: IOException) {
+                // One unreadable file must not block recovery of the others. It stays on disk
+                // unindexed, so the next startup tries it again.
+                continue
             }
-            val actualHash = digest.digest().toHex()
-            val detectedMime = MimeDetector.detect(header, headerLen)
-            val sidecarFile = File(directory, sidecarFileNameFor(file.name))
-            val parsedSidecar = if (sidecarFile.isFile) {
-                runCatching { VaultSidecar.fromJson(sidecarFile.readText(Charsets.UTF_8)) }.getOrNull()
-                    ?.takeIf {
-                        it.vaultFileName == file.name &&
-                            it.sha256 == actualHash &&
-                            it.sizeBytes == sizeBytes
-                    }
-            } else {
-                null
-            }
-
-            recovered += RecoveredVaultEntry(
-                vaultFileName = file.name,
-                sha256 = actualHash,
-                sizeBytes = sizeBytes,
-                lastModified = file.lastModified(),
-                sidecar = parsedSidecar,
-                detectedMimeType = parsedSidecar?.mimeType ?: detectedMime
-            )
         }
         return recovered
+    }
+
+    private suspend fun readUnindexedVaultFile(file: File): RecoveredVaultEntry? {
+        val sizeBytes = file.length()
+        if (sizeBytes <= 0L) return null
+
+        val header = ByteArray(64)
+        var headerLen = 0
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val count = input.read(buffer)
+                if (count == -1) break
+                if (headerLen < header.size) {
+                    val toCopy = minOf(count, header.size - headerLen)
+                    System.arraycopy(buffer, 0, header, headerLen, toCopy)
+                    headerLen += toCopy
+                }
+                digest.update(buffer, 0, count)
+            }
+        }
+        val actualHash = digest.digest().toHex()
+        val detectedMime = MimeDetector.detect(header, headerLen)
+        val sidecarFile = File(directory, sidecarFileNameFor(file.name))
+        val parsedSidecar = if (sidecarFile.isFile) {
+            runCatching { VaultSidecar.fromJson(sidecarFile.readText(Charsets.UTF_8)) }.getOrNull()
+                ?.takeIf { it.vaultFileName == file.name }
+        } else {
+            null
+        }
+
+        // Never adopt the hash of damaged bytes as the new reference: that would certify the damage.
+        return RecoveredVaultEntry(
+            vaultFileName = file.name,
+            sha256 = parsedSidecar?.sha256 ?: actualHash,
+            sizeBytes = parsedSidecar?.sizeBytes ?: sizeBytes,
+            matchesRecord = parsedSidecar == null ||
+                (parsedSidecar.sha256 == actualHash && parsedSidecar.sizeBytes == sizeBytes),
+            lastModified = file.lastModified(),
+            sidecar = parsedSidecar,
+            detectedMimeType = parsedSidecar?.mimeType ?: detectedMime
+        )
     }
 
     suspend fun computeSha256(file: File): String {

@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">Protected Photos</string>
 
-    <string name="action_verify_integrity">Verify integrity</string>
+    <string name="action_verify_integrity">Verify</string>
     <string name="action_verifying">Verifying…</string>
     <string name="action_choose_photos">Choose photos</string>
     <string name="action_protect">Protect</string>
@@ -15,6 +15,8 @@
     <string name="action_delete">Delete</string>
     <string name="action_close">Close</string>
     <string name="action_cancel">Cancel</string>
+    <string name="action_export">Export</string>
+    <string name="action_choose_folder">Choose folder</string>
     <string name="action_acknowledge">Got it</string>
 
     <string name="selected_single">Selected: %1$s</string>
@@ -47,7 +49,7 @@
     <string name="vault_section_title">Vault copies (%1$d)</string>
     <string name="vault_empty_title">No protected photos yet</string>
     <string name="vault_empty_subtitle">Choose one or more photos, then tap Protect to keep private copies in app storage.</string>
-    <string name="storage_boundary_note">Note: Backups are stored offline inside this app\'s private storage. Uninstalling the app or clearing app data permanently deletes them.</string>
+    <string name="storage_boundary_note">Note: Backups are stored offline inside this app\'s private storage. Uninstalling the app or clearing app data permanently deletes them. Use Export to keep copies elsewhere.</string>
     <string name="recovery_banner_message">Automatically recovered %1$d backup(s) from the vault after a database error.</string>
     <string name="inaccessible_warning_banner">%1$d original photo(s) could not be accessed (deleted, moved, or permission revoked). You can restore from the vault copies below.</string>
 
@@ -82,6 +84,21 @@
     <string name="delete_confirm_body">Delete the private backup of \"%1$s\"? Your original photo (if it still exists) will not be modified. This cannot be undone.</string>
     <string name="delete_succeeded">Vault copy deleted. Any remaining original photo was not modified.</string>
     <string name="delete_failed">Could not delete the vault copy. Please try again.</string>
+
+    <string name="export_dialog_title">Export all photos</string>
+    <string name="export_dialog_body">Copies every intact vault photo into a new folder, as ordinary image files you can open without this app.\n\nChoose an SD card, USB drive, or another location outside this phone to be safe if the phone is lost.\n\nExported files are no longer private: other apps with access to that location can read them.</string>
+    <string name="export_preparing">Preparing export…</string>
+    <string name="export_progress">Exporting and verifying: %1$d / %2$d…</string>
+    <string name="export_succeeded">Exported and verified %1$d photo(s) in folder %2$s.</string>
+    <string name="export_partial">Exported and verified %1$d photo(s) in folder %2$s. %3$d damaged or missing vault copies were not exported.</string>
+    <string name="export_cancelled">Export cancelled. Photos already exported were kept.</string>
+    <string name="export_failed_nothing">Nothing was exported: no intact vault copy was found.</string>
+    <string name="export_failed_no_space">Not enough free space. Export stopped after %1$d photo(s).</string>
+    <string name="export_failed_access_denied">Access to the chosen folder was denied or lost. Export stopped after %1$d photo(s).</string>
+    <string name="export_failed_generic">Could not write to the chosen folder. Export stopped after %1$d photo(s).</string>
+    <string name="export_unknown">Export outcome is unknown. Check the chosen folder.</string>
+    <string name="export_start_failed">Could not start the export. Please try again.</string>
+    <string name="error_folder_picker_unavailable">Cannot open the system folder picker on this device.</string>
 
     <string name="details_title">Backup details</string>
     <string name="details_file_name">File name</string>

@@ -16,6 +16,7 @@ import androidx.work.WorkerParameters
 import androidx.work.testing.TestListenableWorkerBuilder
 import io.github.lead21pc.photoprotector.data.ProtectedPhotosDatabase
 import io.github.lead21pc.photoprotector.storage.VaultCoordinator
+import io.github.lead21pc.photoprotector.storage.VaultSidecar
 import io.github.lead21pc.photoprotector.storage.VaultStorage
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -109,6 +110,78 @@ class ProtectPipelineTest {
         assertEquals(first.photoId, second.photoId)
         assertTrue(second.alreadyProtected)
         assertEquals(1, db.photoDao().getAll().size)
+    }
+
+    private suspend fun protect(uri: String, bytes: ByteArray, opId: UUID = UUID.randomUUID()) =
+        coordinator.protectFromSource(
+            operationId = opId,
+            originalUri = uri,
+            displayName = "photo.jpg",
+            resolverMimeType = "image/jpeg"
+        ) { ByteArrayInputStream(bytes) }
+
+    private suspend fun vaultFileOf(photoId: Long): File =
+        storage.resolveVaultFile(db.photoDao().findById(photoId)!!.vaultFileName)!!
+
+    @Test
+    fun originalEditedInPlaceGetsNewCopyAndKeepsOldOne() = runTest {
+        val before = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 1)
+        val after = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 2)
+
+        val first = protect("content://test/edited", before)
+        val second = protect("content://test/edited", after)
+
+        assertFalse(second.alreadyProtected)
+        assertTrue(before.contentEquals(vaultFileOf(first.photoId).readBytes()))
+        assertTrue(after.contentEquals(vaultFileOf(second.photoId).readBytes()))
+
+        assertTrue(protect("content://test/edited", after).alreadyProtected)
+        assertEquals(2, db.photoDao().getAll().size)
+        assertTrue(vaultDir.listFiles()!!.none { it.name.endsWith(".part") })
+    }
+
+    @Test
+    fun damagedOrMissingCopyDoesNotPreventProtectingAgain() = runTest {
+        val bytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 1)
+        val damaged = protect("content://test/damaged", bytes)
+        val missing = protect("content://test/missing", bytes)
+        vaultFileOf(damaged.photoId).writeBytes(byteArrayOf(9, 9, 9, 9))
+        assertTrue(vaultFileOf(missing.photoId).delete())
+
+        for (uri in listOf("content://test/damaged", "content://test/missing")) {
+            val again = protect(uri, bytes)
+            assertFalse(again.alreadyProtected)
+            assertTrue(bytes.contentEquals(vaultFileOf(again.photoId).readBytes()))
+        }
+        // The broken entry stays listed so the user still learns about it.
+        assertEquals(4, db.photoDao().getAll().size)
+    }
+
+    @Test
+    fun adoptingVaultFileLeftByCrashRestoresItsSidecar() = runTest {
+        val opId = UUID.randomUUID()
+        val bytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 1)
+        vaultDir.mkdirs()
+        File(vaultDir, storage.vaultFileNameFor(opId)).writeBytes(bytes)
+
+        protect("content://test/crashed", bytes, opId)
+
+        val sidecar = File(vaultDir, storage.sidecarFileNameFor(storage.vaultFileNameFor(opId)))
+        assertEquals("content://test/crashed", VaultSidecar.fromJson(sidecar.readText())?.originalUri)
+    }
+
+    @Test
+    fun rebuildingIndexDoesNotCertifyDamagedCopy() = runTest {
+        val photo = protect("content://test/rot", byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 1))
+        vaultFileOf(photo.photoId).writeBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 7))
+        db.photoDao().deleteById(photo.photoId)
+
+        assertEquals(1, coordinator.startupMaintenance().recoveredCount)
+
+        val rebuilt = db.photoDao().getAll().single()
+        assertEquals("content://test/rot", rebuilt.originalUri)
+        assertEquals(VaultStorage.QuickCheckStatus.CHANGED, coordinator.quickCheck(rebuilt))
+        assertEquals(VaultStorage.VaultIntegrity.CORRUPT, coordinator.deepVerifyAndRecord(rebuilt))
     }
 
     @Test
@@ -223,7 +296,7 @@ class ProtectPipelineTest {
         val entity1 = db.photoDao().findById(p1.photoId)!!
         val entity2 = db.photoDao().findById(p2.photoId)!!
 
-        assertTrue(coordinator.deleteProtectedPhoto(p1.photoId))
+        assertEquals(p1.photoId, coordinator.deleteProtectedPhoto(p1.photoId)?.id)
         assertTrue(db.photoDao().findById(p1.photoId) == null)
         assertTrue(!storage.resolveVaultFile(entity1.vaultFileName)!!.exists())
         assertTrue(!File(vaultDir, storage.sidecarFileNameFor(entity1.vaultFileName)).exists())

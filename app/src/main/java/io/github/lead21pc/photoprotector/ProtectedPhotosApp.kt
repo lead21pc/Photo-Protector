@@ -19,6 +19,7 @@ import io.github.lead21pc.photoprotector.data.SafeOpenHelperFactory
 import io.github.lead21pc.photoprotector.storage.VaultCoordinator
 import io.github.lead21pc.photoprotector.storage.VaultStorage
 import io.github.lead21pc.photoprotector.ui.ThumbnailLoader
+import io.github.lead21pc.photoprotector.worker.ExportVaultWorker
 import io.github.lead21pc.photoprotector.worker.ProtectPhotoWorker
 import io.github.lead21pc.photoprotector.worker.RestorePhotoWorker
 import java.io.File
@@ -30,10 +31,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class ProtectedPhotosApp : Application(), Configuration.Provider {
 
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val maintenanceMutex = Mutex()
 
     private val markerFile: File by lazy {
         File(filesDir, "vault_rebuild_needed")
@@ -41,7 +46,9 @@ class ProtectedPhotosApp : Application(), Configuration.Provider {
 
     val database: ProtectedPhotosDatabase by lazy {
         Room.databaseBuilder(this, ProtectedPhotosDatabase::class.java, "protected_photos.db")
-            .openHelperFactory(SafeOpenHelperFactory(this, markerFile))
+            .openHelperFactory(
+                SafeOpenHelperFactory(this, markerFile, onCorruptionDetected = ::launchVaultMaintenance)
+            )
             .build()
     }
 
@@ -83,16 +90,21 @@ class ProtectedPhotosApp : Application(), Configuration.Provider {
 
     override fun onCreate() {
         super.onCreate()
+        launchVaultMaintenance()
+    }
+
+    /** Runs at startup, and again if SQLite corruption is only detected later in the process lifetime. */
+    private fun launchVaultMaintenance() {
         applicationScope.launch {
             try {
-                val summary = vaultCoordinator.startupMaintenance()
-                if (summary.triggeredByCorruption || summary.recoveredCount > 0) {
+                val summary = maintenanceMutex.withLock { vaultCoordinator.startupMaintenance() }
+                if (summary.recoveredCount > 0) {
                     _recoverySummary.value = summary
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                Log.e(TAG, "Vault startup maintenance failed: ${failure.javaClass.simpleName}")
+                Log.e(TAG, "Vault maintenance failed: ${failure.javaClass.simpleName}")
             }
         }
     }
@@ -120,6 +132,8 @@ class ProtectedPhotosApp : Application(), Configuration.Provider {
                 ProtectPhotoWorker(appContext, workerParameters, coordinator)
             RestorePhotoWorker::class.java.name ->
                 RestorePhotoWorker(appContext, workerParameters, dao, coordinator)
+            ExportVaultWorker::class.java.name ->
+                ExportVaultWorker(appContext, workerParameters, dao, coordinator)
             else -> null
         }
     }

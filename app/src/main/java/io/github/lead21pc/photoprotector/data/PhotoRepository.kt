@@ -13,6 +13,8 @@ import androidx.work.await
 import io.github.lead21pc.photoprotector.storage.VaultCoordinator
 import io.github.lead21pc.photoprotector.storage.VaultSidecar
 import io.github.lead21pc.photoprotector.storage.VaultStorage
+import io.github.lead21pc.photoprotector.worker.ExportJournal
+import io.github.lead21pc.photoprotector.worker.ExportVaultWorker
 import io.github.lead21pc.photoprotector.worker.ProtectPhotoWorker
 import io.github.lead21pc.photoprotector.worker.RestorePhotoWorker
 import java.util.UUID
@@ -95,6 +97,34 @@ class PhotoRepository(
         workManager.getWorkInfosForUniqueWorkFlow(name).first { it.isNotEmpty() }.first().id
     }
 
+    suspend fun runningExportId(): UUID? =
+        workManager.getWorkInfosForUniqueWorkFlow(ExportVaultWorker.UNIQUE_WORK_NAME).first()
+            .firstOrNull { !it.state.isFinished }?.id
+
+    /** Starts exporting to [folder], or returns the export that is already running. */
+    suspend fun enqueueExport(folder: Uri): UUID = withContext(Dispatchers.IO) {
+        runningExportId()?.let { return@withContext it }
+        try {
+            context.contentResolver.takePersistableUriPermission(folder, ExportVaultWorker.FOLDER_GRANT_FLAGS)
+        } catch (e: SecurityException) {
+            // The export can still run now, but could not resume after the app process ends.
+            Log.w(TAG, "Persistable folder permission not granted: ${e.javaClass.simpleName}")
+        }
+        // A cancelled export leaves these behind.
+        ExportVaultWorker.releaseFolderGrants(context, keep = folder)
+        ExportJournal.deleteAll(context)
+
+        val request = OneTimeWorkRequestBuilder<ExportVaultWorker>()
+            .setInputData(ExportVaultWorker.inputData(folder))
+            .build()
+        workManager.enqueueUniqueWork(ExportVaultWorker.UNIQUE_WORK_NAME, ExistingWorkPolicy.KEEP, request).await()
+        request.id
+    }
+
+    fun cancelExport() {
+        workManager.cancelUniqueWork(ExportVaultWorker.UNIQUE_WORK_NAME)
+    }
+
     fun observeWork(id: UUID): Flow<WorkInfo?> = workManager.getWorkInfoByIdFlow(id)
 
     fun quickCheck(photo: ProtectedPhotoEntity): VaultStorage.QuickCheckStatus =
@@ -126,7 +156,22 @@ class PhotoRepository(
     }
 
     suspend fun deletePhoto(photoId: Long): Boolean = withContext(Dispatchers.IO) {
-        coordinator.deleteProtectedPhoto(photoId)
+        val removed = coordinator.deleteProtectedPhoto(photoId) ?: return@withContext false
+        releaseReadGrantIfUnused(removed.originalUri)
+        true
+    }
+
+    /** Android caps persisted grants per app and evicts the oldest, so do not hold ones no copy needs. */
+    private suspend fun releaseReadGrantIfUnused(originalUri: String) {
+        if (originalUri.isBlank() || dao.findByOriginalUri(originalUri).isNotEmpty()) return
+        try {
+            context.contentResolver.releasePersistableUriPermission(
+                Uri.parse(originalUri),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (_: SecurityException) {
+            // No persisted grant was held for this URI.
+        }
     }
 
     companion object {
