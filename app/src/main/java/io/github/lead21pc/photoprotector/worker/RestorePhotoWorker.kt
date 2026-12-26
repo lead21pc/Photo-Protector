@@ -16,7 +16,6 @@ import io.github.lead21pc.photoprotector.storage.MimeDetector
 import io.github.lead21pc.photoprotector.storage.VaultCoordinator
 import io.github.lead21pc.photoprotector.storage.VaultStorage
 import java.io.IOException
-import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -70,34 +69,8 @@ class RestorePhotoWorker(
             insertedUri = resolver.insert(targetCollectionUri, pendingValues)
                 ?: throw IOException("Failed to insert MediaStore entry")
 
-            currentCoroutineContext().ensureActive()
-            resolver.openOutputStream(insertedUri)?.use { output ->
-                vaultFile.inputStream().use { input ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val count = input.read(buffer)
-                        if (count == -1) break
-                        output.write(buffer, 0, count)
-                    }
-                    output.flush()
-                }
-            } ?: throw IOException("Failed to open MediaStore output stream")
-
-            // Verify destination bytes WHILE IS_PENDING is still 1 so corrupt output is never published.
-            currentCoroutineContext().ensureActive()
-            val destinationHash = resolver.openInputStream(insertedUri)?.use { input ->
-                val digest = MessageDigest.getInstance("SHA-256")
-                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val count = input.read(buffer)
-                    if (count == -1) break
-                    digest.update(buffer, 0, count)
-                }
-                digest.digest().joinToString("") { "%02x".format(it) }
-            } ?: throw RestoreVerificationException("Cannot reopen pending destination stream")
-
+            // Verifies destination bytes WHILE IS_PENDING is still 1 so corrupt output is never published.
+            val destinationHash = resolver.copyAndHashDestination(vaultFile, insertedUri)
             if (destinationHash != entity.sha256) {
                 throw RestoreVerificationException("Destination SHA-256 mismatch")
             }

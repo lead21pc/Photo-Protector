@@ -15,6 +15,7 @@ import io.github.lead21pc.photoprotector.data.ProtectedPhotoEntity
 import io.github.lead21pc.photoprotector.storage.VaultCoordinator
 import io.github.lead21pc.photoprotector.storage.VaultSidecar
 import io.github.lead21pc.photoprotector.storage.VaultStorage
+import io.github.lead21pc.photoprotector.worker.ExportVaultWorker
 import io.github.lead21pc.photoprotector.worker.ProtectPhotoWorker
 import io.github.lead21pc.photoprotector.worker.RestorePhotoWorker
 import java.io.IOException
@@ -81,6 +82,7 @@ data class VaultListUiState(
     val items: List<VaultItemUi> = emptyList(),
     val isCheckingOriginals: Boolean = false,
     val deepVerifyProgress: Pair<Int, Int>? = null,
+    val exportProgress: Pair<Int, Int>? = null,
     val notice: NoticeMessage? = null,
     val recoveryBannerCount: Int = 0
 )
@@ -95,6 +97,7 @@ private data class StatusMaps(
 private data class UiMeta(
     val checkingOriginals: Boolean,
     val deepVerifyProgress: Pair<Int, Int>?,
+    val exportProgress: Pair<Int, Int>?,
     val notice: NoticeMessage?,
     val recoveryBannerCount: Int
 )
@@ -115,6 +118,8 @@ class VaultViewModel(
     private val restoringPhotoIds = MutableStateFlow<Set<Long>>(emptySet())
     private val isCheckingOriginals = MutableStateFlow(false)
     private val deepVerifyProgress = MutableStateFlow<Pair<Int, Int>?>(null)
+    /** Non-null while an export is queued or running. The total is 0 until the worker reports it. */
+    private val exportProgress = MutableStateFlow<Pair<Int, Int>?>(null)
     private val noticeState = MutableStateFlow<NoticeMessage?>(null)
 
     private var latestEntities: List<ProtectedPhotoEntity> = emptyList()
@@ -135,12 +140,14 @@ class VaultViewModel(
     private val uiMetaFlow = combine(
         isCheckingOriginals,
         deepVerifyProgress,
+        exportProgress,
         noticeState,
         recoverySummaryFlow
-    ) { checkingOriginals, verifyProg, notice, recovery ->
+    ) { checkingOriginals, verifyProg, exportProg, notice, recovery ->
         UiMeta(
             checkingOriginals = checkingOriginals,
             deepVerifyProgress = verifyProg,
+            exportProgress = exportProg,
             notice = notice,
             recoveryBannerCount = recovery?.recoveredCount ?: 0
         )
@@ -164,6 +171,7 @@ class VaultViewModel(
             items = items,
             isCheckingOriginals = meta.checkingOriginals,
             deepVerifyProgress = meta.deepVerifyProgress,
+            exportProgress = meta.exportProgress,
             notice = meta.notice,
             recoveryBannerCount = meta.recoveryBannerCount
         )
@@ -204,6 +212,13 @@ class VaultViewModel(
             if (photoId != null && workId != null) {
                 observeRestoreWork(photoId, workId)
             }
+        }
+
+        viewModelScope.launch {
+            val savedExportId = savedState.get<String>(KEY_EXPORT_WORK_ID)
+                ?.let { raw -> runCatching { UUID.fromString(raw) }.getOrNull() }
+            // An export can outlive the app being swiped away, which also discards the saved state.
+            (savedExportId ?: repository.runningExportId())?.let { observeExport(it) }
         }
     }
 
@@ -386,6 +401,33 @@ class VaultViewModel(
                 noticeState.value = NoticeMessage(UiText.StringResource(R.string.delete_failed), isError = true)
             }
         }
+    }
+
+    fun exportVault(folder: Uri) {
+        if (exportProgress.value != null) return
+        exportProgress.value = 0 to 0
+        noticeState.value = null
+        viewModelScope.launch {
+            val workId = try {
+                repository.enqueueExport(folder)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                exportProgress.value = null
+                noticeState.value = NoticeMessage(UiText.StringResource(R.string.export_start_failed), isError = true)
+                return@launch
+            }
+            savedState[KEY_EXPORT_WORK_ID] = workId.toString()
+            observeExport(workId)
+        }
+    }
+
+    fun cancelExport() {
+        repository.cancelExport()
+    }
+
+    fun onFolderPickerUnavailable() {
+        noticeState.value = NoticeMessage(UiText.StringResource(R.string.error_folder_picker_unavailable), isError = true)
     }
 
     fun dismissNotice() {
@@ -591,6 +633,21 @@ class VaultViewModel(
         }
     }
 
+    private suspend fun observeExport(workId: UUID) {
+        val finished = repository.observeWork(workId).first { info ->
+            if (info != null && !info.state.isFinished) {
+                val completed = info.progress.getInt(ExportVaultWorker.KEY_COMPLETED, 0)
+                val total = info.progress.getInt(ExportVaultWorker.KEY_TOTAL, 0)
+                // Progress is cleared while a retry is queued; keep showing the last known one.
+                if (total > 0 || exportProgress.value == null) exportProgress.value = completed to total
+            }
+            info == null || info.state.isFinished
+        }
+        savedState.remove<String>(KEY_EXPORT_WORK_ID)
+        exportProgress.value = null
+        noticeState.value = exportNotice(finished)
+    }
+
     private fun failProtect(message: UiText) {
         savedState[KEY_PROTECT_WORK_IDS] = ArrayList<String>()
         _protection.value = _protection.value.copy(phase = ProtectPhase.FAILED, message = message)
@@ -614,6 +671,7 @@ class VaultViewModel(
         private const val KEY_SELECTED_NAMES = "selected_names"
         private const val KEY_PROTECT_WORK_IDS = "protect_work_ids"
         private const val KEY_RESTORE_WORKS = "restore_works"
+        private const val KEY_EXPORT_WORK_ID = "export_work_id"
 
         private fun restoreInitialProtectState(savedState: SavedStateHandle): ProtectUiState {
             val uris = savedState.get<ArrayList<String>>(KEY_SELECTED_URIS).orEmpty()
@@ -653,6 +711,37 @@ class VaultViewModel(
             "ACCESS_DENIED" -> UiText.StringResource(R.string.restore_failed_access_denied)
             "RECORD_NOT_FOUND" -> UiText.StringResource(R.string.restore_failed_not_found)
             else -> UiText.StringResource(R.string.restore_failed_generic)
+        }
+
+        private fun exportNotice(info: WorkInfo?): NoticeMessage {
+            val output = info?.outputData
+            val exported = output?.getInt(ExportVaultWorker.KEY_EXPORTED, 0) ?: 0
+            return when (info?.state) {
+                WorkInfo.State.SUCCEEDED -> {
+                    val folder = output?.getString(ExportVaultWorker.KEY_FOLDER_NAME).orEmpty()
+                    val skipped = output?.getInt(ExportVaultWorker.KEY_SKIPPED, 0) ?: 0
+                    if (skipped == 0) {
+                        NoticeMessage(UiText.StringResource(R.string.export_succeeded, exported, folder), isError = false)
+                    } else {
+                        NoticeMessage(
+                            UiText.StringResource(R.string.export_partial, exported, folder, skipped),
+                            isError = true
+                        )
+                    }
+                }
+                WorkInfo.State.CANCELLED ->
+                    NoticeMessage(UiText.StringResource(R.string.export_cancelled), isError = false)
+                WorkInfo.State.FAILED -> NoticeMessage(
+                    when (output?.getString(ExportVaultWorker.KEY_ERROR_CODE)) {
+                        "NOTHING_TO_EXPORT" -> UiText.StringResource(R.string.export_failed_nothing)
+                        "NO_SPACE" -> UiText.StringResource(R.string.export_failed_no_space, exported)
+                        "ACCESS_DENIED" -> UiText.StringResource(R.string.export_failed_access_denied, exported)
+                        else -> UiText.StringResource(R.string.export_failed_generic, exported)
+                    },
+                    isError = true
+                )
+                else -> NoticeMessage(UiText.StringResource(R.string.export_unknown), isError = true)
+            }
         }
 
         fun factory(

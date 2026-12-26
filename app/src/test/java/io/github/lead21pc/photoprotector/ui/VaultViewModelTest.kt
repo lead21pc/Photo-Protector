@@ -26,6 +26,8 @@ import io.github.lead21pc.photoprotector.data.PhotoRepository
 import io.github.lead21pc.photoprotector.data.ProtectedPhotosDatabase
 import io.github.lead21pc.photoprotector.storage.VaultCoordinator
 import io.github.lead21pc.photoprotector.storage.VaultStorage
+import io.github.lead21pc.photoprotector.worker.ExportVaultWorker
+import io.github.lead21pc.photoprotector.worker.FakeFolderProvider
 import io.github.lead21pc.photoprotector.worker.ProtectPhotoWorker
 import io.github.lead21pc.photoprotector.worker.RestorePhotoWorker
 import java.io.File
@@ -96,6 +98,8 @@ class VaultViewModelTest {
                         coordinator = coordinator,
                         targetCollectionUri = FakeMediaProvider.RESTORE_COLLECTION_URI
                     )
+                ExportVaultWorker::class.java.name ->
+                    ExportVaultWorker(appContext, workerParameters, db.photoDao(), coordinator)
                 else -> null
             }
         }
@@ -258,6 +262,30 @@ class VaultViewModelTest {
         val notice = withTimeout(5_000) { vm.vaultState.first { it.notice != null } }.notice
 
         assertEquals(NoticeMessage(UiText.StringResource(R.string.deep_verify_all_ok, 1), isError = false), notice)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun exportReportsResultAndReleasesOnlyTheFolderGrant() = runBlocking {
+        val folder = File(context.cacheDir, "export_${UUID.randomUUID()}").apply { mkdirs() }
+        FakeFolderProvider.install(folder)
+        val vm = createViewModel()
+        val collectJob = launch(Dispatchers.Main) { vm.vaultState.collect { } }
+        vm.protectAndAwait(FakeMediaProvider.SOURCE_URI_1, FakeMediaProvider.SOURCE_URI_2)
+
+        vm.exportVault(FakeFolderProvider.treeUri)
+        val state = withTimeout(5_000) { vm.vaultState.first { it.notice != null && it.exportProgress == null } }
+
+        val exportFolder = folder.listFiles()!!.single()
+        assertEquals(
+            NoticeMessage(UiText.StringResource(R.string.export_succeeded, 2, exportFolder.name), isError = false),
+            state.notice
+        )
+        assertEquals(3, exportFolder.listFiles()!!.size)
+        assertEquals(
+            setOf(FakeMediaProvider.SOURCE_URI_1, FakeMediaProvider.SOURCE_URI_2),
+            context.contentResolver.persistedUriPermissions.map { it.uri }.toSet()
+        )
         collectJob.cancel()
     }
 

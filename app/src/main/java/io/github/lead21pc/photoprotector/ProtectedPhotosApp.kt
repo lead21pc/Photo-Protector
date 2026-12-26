@@ -19,6 +19,7 @@ import io.github.lead21pc.photoprotector.data.SafeOpenHelperFactory
 import io.github.lead21pc.photoprotector.storage.VaultCoordinator
 import io.github.lead21pc.photoprotector.storage.VaultStorage
 import io.github.lead21pc.photoprotector.ui.ThumbnailLoader
+import io.github.lead21pc.photoprotector.worker.ExportVaultWorker
 import io.github.lead21pc.photoprotector.worker.ProtectPhotoWorker
 import io.github.lead21pc.photoprotector.worker.RestorePhotoWorker
 import java.io.File
@@ -131,6 +132,8 @@ class ProtectedPhotosApp : Application(), Configuration.Provider {
                 ProtectPhotoWorker(appContext, workerParameters, coordinator)
             RestorePhotoWorker::class.java.name ->
                 RestorePhotoWorker(appContext, workerParameters, dao, coordinator)
+            ExportVaultWorker::class.java.name ->
+                ExportVaultWorker(appContext, workerParameters, dao, coordinator)
             else -> null
         }
     }
